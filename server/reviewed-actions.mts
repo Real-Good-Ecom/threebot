@@ -170,14 +170,22 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
     }
   }
 
-  async function decide(source: Conversation, id: string, revision: number, decision: string, content?: unknown) {
+  async function decide(
+    source: Conversation,
+    id: string,
+    revision: number,
+    decision: string,
+    content?: unknown,
+    decidedBy?: ReviewedAction["decidedBy"],
+  ) {
     const old = decode(select.get(id, key(source)));
     // T3 keeps a receipt per commandId, so retrying an unconfirmed handoff to the same thread can't deliver
     // a second copy. Email and SMS providers give no such guarantee: those stay final.
     const retry = decision === "send" && canRetryAction(old);
     if (!(canEditAction(old) || retry) || old.revision !== revision) throw invalid(409);
+    const actorPatch = decidedBy ? { decidedBy } : {};
     switch (decision) {
-      case "decline": return update(old, { state: "declined" });
+      case "decline": return update(old, { state: "declined", ...actorPatch });
       case "edit":
         // After a definite T3 refusal, T3 may hold a rejected receipt for the old commandId, so editing
         // rotates to a fresh commandId. Retrying an unconfirmed send never passes through edit.
@@ -191,14 +199,14 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
     if ((old.state !== "draft" && !retry) || content !== undefined) throw invalid(409);
     const prepared = await prepare(source, old.content);
     if (prepared.sender !== old.sender) throw invalid(409);
-    const claimed = update(old, { state: "sending" });
+    const claimed = update(old, { state: "sending", ...actorPatch });
     let outcome: Delivery;
     try {
       outcome = claimed.content.kind === "bot" ? await sendBot(claimed, claimed.content) : await external.deliver(claimed);
     } catch {
       outcome = { state: "unknown" };
     }
-    return update(claimed, outcome);
+    return update(claimed, { ...outcome, ...actorPatch });
   }
 
   return { create, decide, list, proposals, target, recipient };

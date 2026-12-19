@@ -7,6 +7,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createRooms } from "./rooms.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import type { RoomEngine } from "./room-turn.mts";
+import type { TeamUser } from "./team-auth.mts";
 
 type FakeResponse = { status: number; body: unknown; headers: Record<string, string> };
 type FakeRequest = { method: string; headers: IncomingHttpHeaders; body: unknown };
@@ -48,7 +49,11 @@ const engine = {
   recover: async () => [],
 } as unknown as RoomEngine;
 
-async function setup({ freshContext }: { freshContext?: () => Promise<boolean> } = {}) {
+async function setup({ freshContext, teamMode, resolveUser }: {
+  freshContext?: () => Promise<boolean>;
+  teamMode?: boolean;
+  resolveUser?: (req: FakeRequest) => Promise<TeamUser | null> | TeamUser | null;
+} = {}) {
   launched.length = 0;
   deleted.length = 0;
   sentToEngine.length = 0;
@@ -59,6 +64,8 @@ async function setup({ freshContext }: { freshContext?: () => Promise<boolean> }
     bots: async () => bots,
     launch: async () => ({ runtimeMode: "auto" }),
     ...(freshContext ? { freshContext } : {}),
+    ...(teamMode !== undefined ? { teamMode } : {}),
+    ...(resolveUser ? { resolveUser } : {}),
     send,
     readBody: async (req: FakeRequest) => req.body,
     requireJson: (req: FakeRequest) => {
@@ -338,4 +345,81 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.equal(repaired.members[0].threadId, members[0].threadId);
   assert.equal(repaired.members[1].threadId, launched[0].threadId);
   assert.deepEqual(repaired.turns, []);
+});
+
+test("Team Mode enforces admin room management, safe approval-required member messaging, and viewer read-only", async () => {
+  let activeUser: TeamUser = {
+    id: "tailscale:sam@example.com",
+    email: "sam@example.com",
+    name: "Sam",
+    role: "admin",
+    source: "tailscale",
+  };
+  const { routes, rooms, done } = await setup({
+    teamMode: true,
+    resolveUser: () => activeUser,
+  });
+  try {
+    // Admin creates a room (default test Bots launch with auto mode).
+    const createdAuto = await call(routes, request({ method: "POST", body: { name: "AutoRoom", members: ["alpha", "beta"] } }), "/api/rooms");
+    assert.equal(createdAuto.res.status, 201);
+    const autoId = (createdAuto.res.body as any).room.id as string;
+
+    // Member cannot create, edit, reset, or delete Rooms, and cannot message a Room whose Bots run above approval-required.
+    activeUser = {
+      id: "tailscale:alice@example.com",
+      email: "alice@example.com",
+      name: "Alice",
+      role: "member",
+      source: "tailscale",
+    };
+    assert.equal((await call(routes, request({ method: "POST", body: { name: "MemberRoom", members: ["alpha", "beta"] } }), "/api/rooms")).res.status, 403);
+    assert.equal((await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${autoId}`)).res.status, 403);
+    assert.equal((await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/reset`)).res.status, 403);
+    assert.equal((await call(routes, request({ method: "DELETE" }), `/api/rooms/${autoId}`)).res.status, 403);
+    const blockedAutoMsg = await call(routes, request({ method: "POST", body: { text: "run shell" } }), `/api/rooms/${autoId}/messages`);
+    assert.equal(blockedAutoMsg.res.status, 403);
+    assert.match(String((blockedAutoMsg.res.body as any).error), /approval-required/);
+
+    // When all Room Bots run in approval-required mode, member messaging succeeds with human sender attribution.
+    await rooms.setMember(autoId, "alpha", { runtimeMode: "approval-required" });
+    await rooms.setMember(autoId, "beta", { runtimeMode: "approval-required" });
+    const sent = await call(routes, request({ method: "POST", body: { text: "Ship M2a" } }), `/api/rooms/${autoId}/messages`);
+    assert.equal(sent.res.status, 202);
+    assert.deepEqual(sentToEngine.at(-1).sender, {
+      id: "tailscale:alice@example.com",
+      name: "Alice",
+      role: "member",
+    });
+
+    activeUser = {
+      id: "tailscale:bob@example.com",
+      email: "bob@example.com",
+      name: "Bob",
+      role: "viewer",
+      source: "tailscale",
+    };
+    const readList = await call(routes, request(), "/api/rooms");
+    assert.equal(readList.res.status, 200);
+    const readOne = await call(routes, request(), `/api/rooms/${autoId}`);
+    assert.equal(readOne.res.status, 200);
+
+    const blockedMsg = await call(routes, request({ method: "POST", body: { text: "nope" } }), `/api/rooms/${autoId}/messages`);
+    assert.equal(blockedMsg.res.status, 403);
+    assert.match(String((blockedMsg.res.body as any).error), /Viewers cannot send room messages/);
+
+    const blockedCreate = await call(routes, request({ method: "POST", body: { name: "Denied", members: ["alpha", "beta"] } }), "/api/rooms");
+    assert.equal(blockedCreate.res.status, 403);
+    const blockedPatch = await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${autoId}`);
+    assert.equal(blockedPatch.res.status, 403);
+    const blockedStop = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/stop`);
+    assert.equal(blockedStop.res.status, 403);
+    const blockedReset = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/reset`);
+    assert.equal(blockedReset.res.status, 403);
+    const blockedDelete = await call(routes, request({ method: "DELETE" }), `/api/rooms/${autoId}`);
+    assert.equal(blockedDelete.res.status, 403);
+    assert.equal(sentToEngine.length, 1, "viewer and privileged-room member messages never reached the engine");
+  } finally {
+    await done();
+  }
 });

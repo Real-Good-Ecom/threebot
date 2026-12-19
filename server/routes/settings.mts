@@ -17,6 +17,7 @@ import { onTailnet } from "../exposure.mts";
 import { isGithubFeedbackMode, normalizeGithubFeedbackMode, type GithubFeedbackMode } from "../github-feedback.mts";
 import { withFileLock } from "../file-lock.mts";
 import type { GatewayAuth } from "../gateway-auth.mts";
+import { canApprove, type TeamUser } from "../team-auth.mts";
 import { writeJson } from "../gateway-http.mts";
 import { localeFromRequest, tr } from "../i18n.mts";
 import { normalizeReleaseChannel, parseReleaseChannel, type ReleaseChannel } from "../release.mts";
@@ -308,6 +309,7 @@ export function createSettingsRoutes({
   onGithubFeedbackChanged,
   onAgentsMdChanged,
   isHttps,
+  resolveUser,
   send,
   readBody,
   requireJson,
@@ -348,11 +350,20 @@ export function createSettingsRoutes({
   onGithubFeedbackChanged?: (mode: GithubFeedbackMode) => void;
   onAgentsMdChanged: () => Promise<void>;
   isHttps: (req: IncomingMessage) => boolean;
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
 }) {
   const router = createRouter();
+  const requireAdmin = async (req: IncomingMessage, res: import("node:http").ServerResponse, action: string): Promise<boolean> => {
+    if (!auth.teamMode) return true;
+    const caller = resolveUser ? await resolveUser(req) : null;
+    if (caller && canApprove(caller)) return true;
+    recordAudit({ action, status: "denied", details: { userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+    send(res, 403, { error: "Only an admin can change gateway settings or reveal secrets." }, { "cache-control": "no-store" });
+    return false;
+  };
 
   router.get("/api/dev-servers", async ({ req, res }) => {
     return send(res, 200, forViewer(await devServers(), viewerReach(req, { tailnet: onTailnet(req, auth.exposure) })), { "cache-control": "no-store" });
@@ -385,6 +396,7 @@ export function createSettingsRoutes({
   });
 
   router.put("/api/access/password", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "access.password"))) return;
     const { password } = await readBody(req, 4096);
     await auth.remoteAccess.setPassword(password ?? null);
     // Everyone signs in again with the new password, open connections included; this browser gets a fresh session now.
@@ -400,21 +412,29 @@ export function createSettingsRoutes({
   });
 
   router.post("/api/access/tailscale", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "access.tailscale"))) return;
     const { on } = await readBody(req, 1024);
     if (on) await auth.remoteAccess.tailscaleOn(); else await auth.remoteAccess.tailscaleOff();
     return send(res, 200, await auth.accessStatus());
   });
 
   router.post("/api/access/tunnel", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "access.tunnel"))) return;
     const { on } = await readBody(req, 1024);
     if (on) await auth.remoteAccess.tunnelOn(); else await auth.remoteAccess.tunnelOff();
     return send(res, 200, await auth.accessStatus());
   });
 
   router.get("/api/telemetry", async ({ res }) => send(res, 200, await telemetry.status(), { "cache-control": "no-store" }));
-  router.put("/api/telemetry", async ({ req, res }) => send(res, 200, await telemetry.setEnabled((await readBody(req)).enabled)));
+  router.put("/api/telemetry", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "telemetry.update"))) return;
+    return send(res, 200, await telemetry.setEnabled((await readBody(req)).enabled));
+  });
   router.get("/api/telemetry/preview", async ({ res }) => send(res, 200, await telemetry.preview(), { "cache-control": "no-store" }));
-  router.post("/api/telemetry/reset-id", async ({ res }) => send(res, 200, await telemetry.resetId()));
+  router.post("/api/telemetry/reset-id", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "telemetry.reset"))) return;
+    return send(res, 200, await telemetry.resetId());
+  });
 
   const usageAccounts = createUsageAccountsReader({
     summary: async (params) => await withTimeout(
@@ -449,6 +469,7 @@ export function createSettingsRoutes({
   });
 
   router.put("/api/settings", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "settings.update"))) return;
     const patch = await readBody(req);
     return await withFileLock(settingsStore.settingsPath, async () => {
       const current = await settingsStore.getSettings();
@@ -490,6 +511,7 @@ export function createSettingsRoutes({
   });
 
   router.post("/api/secrets/reveal", async ({ req, res }) => {
+    if (!(await requireAdmin(req, res, "secret.reveal"))) return;
     if (!sameOriginRequest(req, auth.originPolicy)) {
       return send(res, 403, { error: "cross-site request refused" }, { "cache-control": "no-store" });
     }

@@ -8,6 +8,8 @@ import { encodeBody, isCompressible, pickEncoding } from "./static-compression.m
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import type { HttpError } from "./routes/router.mts";
 import { createThrottledLog } from "./t3-transient.mts";
+import type { TeamUser } from "./team-auth.mts";
+import { evaluateT3WsFrameLive, type DeniedWsRpc } from "./team-ws-guard.mts";
 
 // Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
 const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
@@ -80,14 +82,16 @@ export async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path:
 }
 
 // ---------- T3 browser stream (the Bots' computer screen) ----------
-function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, environment: EnvironmentTarget) {
+function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, environment: EnvironmentTarget, readOnly = false) {
   wss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
     for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
+    if (readOnly) target.searchParams.set("interactive", "false");
     const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
     const queue = createPendingQueue<{ data: RawData; binary: boolean }>(MAX_UPSTREAM_BUFFERED_BYTES);
     upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
     client.on("message", (data, isBinary) => {
+      if (readOnly) return;
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: isBinary });
       else if (upstream.readyState === WebSocket.CONNECTING && !queue.push({ data, binary: isBinary }, messageBytes(data))) client.terminate();
     });
@@ -109,9 +113,13 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
 /** Chats are text and shrink about 7×. Without context takeover, short messages go out as they are. */
 const chatWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD, perMessageDeflate: { serverNoContextTakeover: true, clientNoContextTakeover: true } });
 
-export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment }: {
+export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment, teamMode = false, resolveUser, resolveThreadRuntimeMode, onDenied }: {
   authed: (req: IncomingMessage) => Promise<boolean>;
   resolveEnvironment: (environmentId: string | null) => Promise<EnvironmentTarget>;
+  teamMode?: boolean;
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  resolveThreadRuntimeMode?: (environmentId: string | null, threadId: string) => Promise<string | null>;
+  onDenied?: (entry: { user: TeamUser; denied: DeniedWsRpc }) => void;
 }) {
   let route;
   try { route = environmentPath(url.pathname); } catch { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); return; }
@@ -120,11 +128,17 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     return socket.destroy();
   }
+  const caller = teamMode && resolveUser ? await resolveUser(req).catch(() => null) : null;
+  if (teamMode && !caller) {
+    socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+    return socket.destroy();
+  }
   let environment: EnvironmentTarget;
   try { environment = await resolveEnvironment(route.environmentId); } catch (error) {
     socket.end(`HTTP/1.1 ${(error as HttpError).status ?? 502} Environment unavailable\r\nConnection: close\r\n\r\n`); return;
   }
-  if (isPreview) return proxyPreviewStream(req, socket, head, url, environment);
+  // Preview browser stream is strictly read-only for every non-admin in Team Mode (blocks interactive input).
+  if (isPreview) return proxyPreviewStream(req, socket, head, url, environment, Boolean(teamMode && caller && caller.role !== "admin"));
   chatWss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/ws");
     target.searchParams.set("orchestrationProtocol", "2");
@@ -132,14 +146,39 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     target.searchParams.set("clientAppVersion", "bot-0.1.0");
     const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
+    const safeCreatedThreads = new Set<string>();
+    let guardChain = Promise.resolve();
     upstream.on("open", () => {
       upstreamErrors.recover(`chat:${environment.baseUrl}`, "upstream ws: T3 answers again");
       for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
     });
-    client.on("message", (data, isBinary) => {
-      const msg = isBinary ? data : data.toString();
+    const forwardUpstream = (msg: RawData | string) => {
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
       else if (upstream.readyState === WebSocket.CONNECTING && !queue.push(msg, messageBytes(msg))) client.terminate();
+    };
+    client.on("message", (data, isBinary) => {
+      const raw: RawData | string = isBinary ? data : data.toString();
+      if (!teamMode || !caller || caller.role === "admin") {
+        forwardUpstream(raw);
+        return;
+      }
+      guardChain = guardChain.then(async () => {
+        if (client.readyState !== WebSocket.OPEN && client.readyState !== WebSocket.CONNECTING) return;
+        if (isBinary) {
+          onDenied?.({ user: caller, denied: { tag: "<binary>", reason: "Binary WebSocket frame rejected for non-admin user." } });
+          return;
+        }
+        const checked = await evaluateT3WsFrameLive(raw as string, caller, true, {
+          resolveThreadRuntimeMode: resolveThreadRuntimeMode
+            ? (threadId) => resolveThreadRuntimeMode(route.environmentId, threadId)
+            : undefined,
+          safeCreatedThreads,
+        });
+        for (const refusal of checked.denied) onDenied?.({ user: caller, denied: refusal });
+        for (const rejection of checked.rejections) sendWithin(client, rejection, MAX_CLIENT_BUFFERED_BYTES);
+        if (checked.forward === null) return;
+        forwardUpstream(checked.forward);
+      }).catch(() => {});
     });
     upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };

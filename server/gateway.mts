@@ -107,6 +107,8 @@ import { createT3Adapter } from "./t3-adapter.mts";
 import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
+import { canSend } from "./team-auth.mts";
+import { evaluateGatewayApiAccess, isT3HttpAllowed } from "./team-ws-guard.mts";
 import { findT3, readT3CliVersion } from "./t3-setup.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
@@ -469,11 +471,17 @@ const feedbackService = createFeedbackService({
 setTimeout(() => void feedbackService.reconcileShipped(), 5_000).unref();
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
+const resolveRequestUser = async (req: http.IncomingMessage) =>
+  auth.resolveUser(req, (await settingsStore.settingsOrDefaults()).userName);
+
 const actions = createReviewedActions({
   db, pool: environmentPool, listBots: botWorkspace.listBots,
   changed: (action) => { events.emit("drafts", action.source); pushNotifier.draft(action); },
 });
-const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
+const reviewRoutes = createReviewRoutes({
+  actions, send, readBody, requireJson,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser, recordAudit,
+});
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, routineHandoffs, environmentPool, localEnvironmentId,
@@ -501,6 +509,7 @@ const authRoutes = createAuthRoutes({
   authed: auth.authed, canLogin: auth.canLogin, onTailnet: auth.isOnTailnet,
   hasAccess: auth.hasAccess, readBody, send, isHttps,
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
 });
 const webhookRoutes = createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
@@ -706,9 +715,14 @@ const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
   freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
-  sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText, send, readBody, requireJson, checkOrigin,
+  sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
+  send, readBody, requireJson, checkOrigin,
 });
-const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
+const vaultRoutes = createVaultRoutes({
+  vault, send, readBody, requireJson,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser, recordAudit,
+});
 const pushRoutes = createPushRoutes({ pushStore, sendBotImage, getLocale: settingsStore.resolveLocale, send, readBody, requireJson });
 const routineHistoryRoutes = createRoutineHistoryRoutes({
   rpc: t3rpc, streams: localStreams, readProjection: environmentPool.observeThreadProjectionForClient,
@@ -860,7 +874,7 @@ const settingsRoutes = createSettingsRoutes({
     events.emit("feedback", { action: "mode", mode });
   },
   onAgentsMdChanged: botWorkspace.refreshAllAgentsMd,
-  isHttps, send, readBody, requireJson,
+  isHttps, resolveUser: resolveRequestUser, send, readBody, requireJson,
 });
 
 // ---------- local T3 lifecycle & push notifier ----------
@@ -963,7 +977,24 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/events" && req.method === "GET") { events.handle(req, res); return; }
     if (p.startsWith("/t3/")) {
       const route = environmentPath(p);
+      if (auth.teamMode) {
+        const caller = await resolveRequestUser(req);
+        if (!caller || !isT3HttpAllowed(req.method, route.path, caller, true)) {
+          recordAudit({ action: "t3.http", target: route.path, status: "denied", details: { method: req.method, userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+          return send(res, 403, { error: caller?.role === "viewer" ? "Read-only viewers cannot access this T3 resource." : "Admin approval is required for this T3 action." }, { "cache-control": "no-store" });
+        }
+      }
       return await proxyT3(req, res, route.path + url.search, await resolveEnvironment(route.environmentId));
+    }
+    if (auth.teamMode && p.startsWith("/api/")) {
+      const caller = await resolveRequestUser(req);
+      const denial = !caller
+        ? { action: "api.access", reason: "Unable to verify team caller." }
+        : evaluateGatewayApiAccess(req.method, p, caller, true);
+      if (denial) {
+        recordAudit({ action: denial.action, target: p, status: "denied", details: { method: req.method, userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown", reason: denial.reason } });
+        return send(res, 403, { error: denial.reason }, { "cache-control": "no-store" });
+      }
     }
     for (const handle of authenticatedHandlers) {
       if (await handle(req, res, url)) return;
@@ -994,8 +1025,37 @@ server.on("upgrade", async (req, socket, head) => {
     return socket.destroy();
   }
   const url = new URL(req.url!, "http://x");
-  if (url.pathname === "/api/voice/cloud/live") return voiceRoutes.liveDictationUpgrade(req, socket, head, url);
-  return upgradeT3(req, socket, head, url, { authed: auth.authed, resolveEnvironment });
+  if (url.pathname === "/api/voice/cloud/live") {
+    if (auth.teamMode) {
+      const caller = await resolveRequestUser(req).catch(() => null);
+      if (!caller || !canSend(caller)) {
+        recordAudit({ action: "voice.live", target: url.pathname, status: "denied", details: { userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return socket.destroy();
+      }
+    }
+    return voiceRoutes.liveDictationUpgrade(req, socket, head, url);
+  }
+  return upgradeT3(req, socket, head, url, {
+    authed: auth.authed,
+    resolveEnvironment,
+    teamMode: auth.teamMode,
+    resolveUser: resolveRequestUser,
+    resolveThreadRuntimeMode: async (environmentId, threadId) => {
+      const projection = await environmentPool
+        .call(environmentId, "orchestration.getThreadProjection", { threadId }, 5_000)
+        .catch(() => null) as { thread?: { runtimeMode?: unknown } | null } | null;
+      return typeof projection?.thread?.runtimeMode === "string" ? projection.thread.runtimeMode : null;
+    },
+    onDenied: ({ user, denied }) => {
+      recordAudit({
+        action: "t3.ws",
+        target: denied.commandType ? `${denied.tag}:${denied.commandType}` : denied.tag,
+        status: "denied",
+        details: { userId: user.id, role: user.role, reason: denied.reason },
+      });
+    },
+  });
 });
 
 // ---------- startup & shutdown ----------

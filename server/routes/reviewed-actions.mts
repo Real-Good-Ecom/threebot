@@ -1,14 +1,19 @@
 import type { IncomingMessage } from "node:http";
 import type { Conversation } from "../../shared/reviewed-actions.mts";
+import type { AuditInput } from "../db.mts";
 import type { ReviewedActions } from "../reviewed-actions.mts";
+import { canApprove, canSend, toTurnSender, type TeamUser } from "../team-auth.mts";
 import type { ExtraTools } from "../vault-mcp.mts";
 import { createRouter, type RouteContext, type SendFn } from "./router.mts";
 
-export function createReviewRoutes({ actions, send, readBody, requireJson }: {
+export function createReviewRoutes({ actions, send, readBody, requireJson, teamMode = false, resolveUser, recordAudit }: {
   actions: ReviewedActions;
   send: SendFn;
   readBody: (req: IncomingMessage, limit: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
+  teamMode?: boolean;
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  recordAudit?: (entry: AuditInput) => void;
 }) {
   const router = createRouter();
   const headers = { "cache-control": "no-store" };
@@ -17,8 +22,13 @@ export function createReviewRoutes({ actions, send, readBody, requireJson }: {
       return send(res, 200, await read(), headers);
     } catch (error) {
       const status = (error as { status?: number }).status;
-      const code = status && [400, 404, 409, 413, 415, 429].includes(status) ? status : 500;
-      return send(res, code, { error: code === 409 ? "This draft changed." : "Could not update this draft." }, headers);
+      const code = status && [400, 403, 404, 409, 413, 415, 429].includes(status) ? status : 500;
+      const message = code === 403
+        ? ((error as Error)?.message || "Forbidden.")
+        : code === 409
+          ? "This draft changed."
+          : "Could not update this draft.";
+      return send(res, code, { error: message }, headers);
     }
   };
   const route = (handler: (source: Conversation, context: RouteContext) => unknown) => async (ctx: RouteContext) => {
@@ -30,6 +40,11 @@ export function createReviewRoutes({ actions, send, readBody, requireJson }: {
   router.get("/api/reviewed-actions", route(source => actions.list(source)));
   router.get("/api/reviewed-actions/pending", ctx => answer(ctx, () => ({ drafts: actions.proposals() })));
   router.post("/api/reviewed-actions", route(async (source, { req }) => {
+    const caller = resolveUser ? await resolveUser(req) : null;
+    if (teamMode && (!caller || !canSend(caller))) {
+      recordAudit?.({ action: "reviewed-action.create", target: source.threadId, threadId: source.threadId, status: "denied", details: { userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+      throw Object.assign(new Error("Read-only viewers cannot create drafts."), { status: 403 });
+    }
     requireJson(req);
     const value = await readBody(req, 128 * 1024);
     if (!value || typeof value.itemId !== "string" || !value.itemId.trim() || value.itemId.length > 768)
@@ -37,9 +52,28 @@ export function createReviewRoutes({ actions, send, readBody, requireJson }: {
     return actions.create(source, value.itemId, value.content);
   }));
   router.post(/^\/api\/reviewed-actions\/([\da-f-]{36})\/(edit|send|decline)$/, route(async (source, { req, match }) => {
+    const decision = match![2];
+    const caller = resolveUser ? await resolveUser(req) : null;
+    if (teamMode) {
+      if (decision === "edit" && (!caller || !canSend(caller))) {
+        recordAudit?.({ action: "reviewed-action.edit", target: match![1], threadId: source.threadId, status: "denied", details: { userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+        throw Object.assign(new Error("Read-only viewers cannot edit drafts."), { status: 403 });
+      }
+      if ((decision === "send" || decision === "decline") && (!caller || !canApprove(caller))) {
+        recordAudit?.({ action: `reviewed-action.${decision}`, target: match![1], threadId: source.threadId, status: "denied", details: { userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
+        throw Object.assign(new Error(`Only an admin can ${decision} this draft.`), { status: 403 });
+      }
+    }
     requireJson(req);
     const value = await readBody(req, 128 * 1024);
-    return actions.decide(source, match![1], value?.revision, match![2], value?.content);
+    const decidedBy = caller && (teamMode || caller.source !== "owner") && (decision === "send" || decision === "decline")
+      ? toTurnSender(caller)
+      : undefined;
+    const result = await actions.decide(source, match![1], value?.revision, decision, value?.content, decidedBy);
+    if (teamMode && caller && (decision === "send" || decision === "decline")) {
+      recordAudit?.({ action: `reviewed-action.${decision}`, target: match![1], threadId: source.threadId, status: "ok", details: { userId: caller.id, role: caller.role, state: result.state } });
+    }
+    return result;
   }));
   return router;
 }

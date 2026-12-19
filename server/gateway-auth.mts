@@ -20,6 +20,7 @@ import { hostnameOf, trustedHost, trustedHosts } from "./request-host.mts";
 import { allowedOrigins } from "./request-origin.mts";
 import { safeEqual } from "./safe-equal.mts";
 import { createTailnetPeerVerifier } from "./tailnet-peer.mts";
+import { parseTeamConfig, resolveTeamUser, sanitizeDisplayName, type TeamUser, type VerifiedIdentity } from "./team-auth.mts";
 
 export { createLoginLimiter, isDirectLocalRequest, isTrustedLocalRequest, trustLocalEnabled };
 
@@ -105,6 +106,7 @@ export async function createGatewayAuth({
 
   const originPolicy = { allowed: allowedOrigins(env as NodeJS.ProcessEnv), allowLoopback: !verifyAccess && !secondaryProfile };
   const exposure = exposureConfig(env as NodeJS.ProcessEnv);
+  const teamConfig = parseTeamConfig(env);
   // Ways in that carry no per-host credential also need a Host that DNS rebinding can't fake (request-host.mts).
   const hostsTrusted = trustedHosts(env);
   const refusedHosts = new Set<string>();
@@ -233,6 +235,8 @@ export async function createGatewayAuth({
       if (accessToken && (await verifyAccess(accessToken))) return true;
     }
     if (await passwordRequired()) return validSession(jar[COOKIE]);
+    // Team Mode never falls back to open unauthenticated access on a non-tailnet port.
+    if (teamConfig.enabled) return false;
     // No password: Cloudflare Access is the only way in. Without Access configured either, it's an open dev setup.
     return !verifyAccess && hostAllowed(req);
   }
@@ -240,6 +244,40 @@ export async function createGatewayAuth({
   function canLogin(req: IncomingMessage): boolean {
     if (onTailnet(req, exposure)) return tailnetRequestAllowed(req);
     return true;
+  }
+
+  /**
+   * Resolve the verified transport identity behind an incoming request.
+   * Uses the exact same trust boundaries as `authed`: never trusts Tailscale/Cloudflare headers on
+   * direct local or unverified requests.
+   */
+  async function resolveIdentity(req: IncomingMessage): Promise<VerifiedIdentity | null> {
+    if (req.socket instanceof TLSSocket) {
+      return (await passwordRequired()) && validSession(cookies(req)[COOKIE]) ? { source: "owner" } : null;
+    }
+    if (onTailnet(req, exposure)) {
+      if (!tailnetRequestAllowed(req)) return null;
+      if ((await passwordRequired()) && !validSession(cookies(req)[COOKIE])) return null;
+      const email = String(req.headers["tailscale-user-login"] ?? "").trim().toLowerCase();
+      const name = sanitizeDisplayName(req.headers["tailscale-user-name"]);
+      return { source: "tailscale", email, name: name || null };
+    }
+    if (isTrustedLocalRequest(req, { env })) return { source: "owner" };
+    const jar = cookies(req);
+    if (verifyAccess) {
+      const accessToken = accessTokenFrom(req, jar);
+      const verifiedEmail = accessToken ? await verifyAccess(accessToken) : null;
+      if (verifiedEmail) return { source: "cloudflare", email: verifiedEmail };
+    }
+    if (await passwordRequired()) return validSession(jar[COOKIE]) ? { source: "owner" } : null;
+    if (teamConfig.enabled) return null;
+    return !verifyAccess && hostAllowed(req) ? { source: "owner" } : null;
+  }
+
+  async function resolveUser(req: IncomingMessage, ownerName?: string | null): Promise<TeamUser | null> {
+    const identity = await resolveIdentity(req);
+    if (!identity) return null;
+    return resolveTeamUser({ config: teamConfig, identity, ownerName });
   }
 
   /** Stable non-secret identifier for the authenticated browser/user session (e.g. OAuth PKCE callback binding). */
@@ -289,6 +327,9 @@ export async function createGatewayAuth({
     passwordMatches,
     authed,
     canLogin,
+    teamConfig,
+    teamMode: teamConfig.enabled,
+    resolveUser,
     isOnTailnet: (req: IncomingMessage) => onTailnet(req, exposure),
     isTrustedLocal: (req: IncomingMessage) => isTrustedLocalRequest(req, { env }),
     attachServer(server: http.Server) {

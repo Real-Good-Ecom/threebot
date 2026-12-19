@@ -5,9 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { addressedMembers, chainReply, clip, failureTextForRun, formatRoomLine, isPass, recordedRoomReply, ROOM_RUN_OVER, type ChainRun, type ChainTask, type ReplyItem, type RoomLine } from "./room-lines.mts";
 import { launchRoomThread, type LaunchDefaults, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
-import { validateAttachments, type Room, type RoomAttachment, type RoomMember, type RoomRun, type RoomTurn, type RoomsStore } from "./rooms.mts";
+import { validateAttachments, type Room, type RoomAttachment, type RoomMember, type RoomRun, type RoomTurn, type RoomTurnSender, type RoomsStore } from "./rooms.mts";
 
-export type RoomMessage = { text: string; mentions?: string[]; replyTo?: string | null; attachments?: RoomAttachment[] };
+export type RoomMessage = { text: string; mentions?: string[]; replyTo?: string | null; attachments?: RoomAttachment[]; sender?: RoomTurnSender };
 
 /** `speaker`: the Bot that is waiting or spoke last; its avatar is the notification's (a room has none of its own). */
 export type RoomNotification = { title: string; body: string; url: string; room: string; kind: "waiting" | "finished"; speaker?: string };
@@ -108,10 +108,13 @@ export function promptFor({ room, member, message, lines, nameOf = nameOfSlug }:
   // The message being answered is always there in full, even when it waited in the queue behind a
   // turn the member already answered.
   const files = message.attachments ?? [];
-  const attached = files.length > 0 ? `The user attached: ${files.map((file) => `${file.name} (${file.type === "image" ? "image" : "file"})`).join(", ")}.` : "";
+  const senderLabel = message.sender?.name?.trim() || null;
+  const attached = files.length > 0
+    ? `${senderLabel ?? "The user"} attached: ${files.map((file) => `${file.name} (${file.type === "image" ? "image" : "file"})`).join(", ")}.`
+    : "";
   const asked = message.text.trim()
-    ? `The user's message:\n${message.text.trim()}`
-    : files.length > 0 ? "The user sent these files without a message." : "";
+    ? `${senderLabel ? `${senderLabel}'s message` : "The user's message"}:\n${message.text.trim()}`
+    : files.length > 0 ? `${senderLabel ?? "The user"} sent these files without a message.` : "";
   return [header, intro, about, mode, body, quote, attached, asked, `It's your turn, ${nameOf(member.slug)}.`]
     .filter((part) => part !== "")
     .join("\n\n");
@@ -171,7 +174,11 @@ export function createRoomEngine({ rooms, rpc, bots, defaults, notify, maskText,
       .map((turn) => {
         const files = turn.attachments?.map((attachment) => attachment.name) ?? [];
         const marker = files.length > 0 ? `[attached: ${files.join(", ")}]` : "";
-        return { at: turn.at, author: { kind: "user" as const }, text: [marker, clip(turn.text.trim(), 1_200)].filter(Boolean).join(" ") };
+        return {
+          at: turn.at,
+          author: { kind: "user" as const, ...(turn.sender?.name ? { name: turn.sender.name } : {}) },
+          text: [marker, clip(turn.text.trim(), 1_200)].filter(Boolean).join(" "),
+        };
       });
     const people = [...room.members, ...room.formerMembers];
     const seenThreads = new Set<string>();
@@ -537,6 +544,7 @@ export function createRoomEngine({ rooms, rpc, bots, defaults, notify, maskText,
         replyTo: clean.replyTo ?? null,
         status: "queued",
         runs: [],
+        ...(clean.sender ? { sender: clean.sender } : {}),
         ...(files.length > 0 ? { attachments: files } : {}),
       };
       // Reserve before the first write: two sends in the same tick must not both start a turn.

@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { createLoginLimiter, type LoginLimiter } from "../auth-limiter.mts";
 import { tr } from "../i18n.mts";
 import { safeEqual } from "../safe-equal.mts";
+import type { TeamUser } from "../team-auth.mts";
 import { createRouter, type SendFn } from "./router.mts";
 
 const DEVICE_COOKIE = "bot_device";
@@ -26,6 +27,8 @@ export function createAuthRoutes({
   isHttps,
   limiter = createLoginLimiter({ freeAttempts: 4 }),
   getLocale,
+  teamMode = false,
+  resolveUser,
 }: {
   cookieName: string;
   makeSession: () => string;
@@ -43,6 +46,10 @@ export function createAuthRoutes({
   limiter?: LoginLimiter;
   /** Optional locale resolver for translated login errors (defaults to exact English strings). */
   getLocale?: (req?: IncomingMessage) => string | Promise<string>;
+  /** Whether Team Mode RBAC (TEAM_ADMINS/TEAM_MEMBERS/TEAM_VIEWERS) is enabled. */
+  teamMode?: boolean;
+  /** Optional verified caller identity resolver for `/api/me`. */
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
 }) {
   function clientIp(req: IncomingMessage) {
     const peer = req.socket.remoteAddress ?? "?";
@@ -115,6 +122,16 @@ export function createAuthRoutes({
     // Cloudflare's login only helps requests that came through Cloudflare; on the tailnet port, this machine, or the LAN, use the password.
     const accessLogin = hasAccess && !onTailnet?.(req) && !(needsPassword && !req.headers["cf-ray"]);
     return send(res, 200, { authenticated: await authed(req), passwordRequired: needsPassword, accessLogin });
+  });
+
+  router.get("/api/me", async ({ req, res }) => {
+    const user: TeamUser | null = resolveUser
+      ? await resolveUser(req)
+      : (await authed(req))
+        ? { id: "owner", email: null, name: "Owner", role: "admin", source: "owner" }
+        : null;
+    if (!user) return send(res, 401, { error: "login required" }, { "cache-control": "no-store" });
+    return send(res, 200, { teamMode: Boolean(teamMode), user }, { "cache-control": "no-store" });
   });
 
   router.any("/api/logout", ({ res }) => {

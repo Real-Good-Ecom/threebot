@@ -1,0 +1,448 @@
+// Team Mode WebSocket (Effect RPC) and HTTP RBAC guards for T3 Code and Gateway API traffic.
+//
+// When Team Mode is off or the caller is an admin, traffic passes through untouched with zero
+// parsing overhead. For non-admin callers (member / viewer) in Team Mode, every surface is
+// fail-closed by default:
+// - Viewers are strictly read-only (explicit read/subscription WS allowlist, explicit `/t3/*`
+//   read allowlist, and GET/HEAD-only gateway API access except POST /api/thread-previews).
+// - Members use an explicit fail-closed WS allowlist covering normal chat, subscriptions,
+//   attachment uploads, and strictly `approval-required` threads (blocking `auto-accept-edits`,
+//   `auto`, and `full-access`). All approvals, shell/terminal, file writes,
+//   secrets, peer links, guest shares, routines/gates, MCP/provider changes, and admin
+//   gateway API routes are denied with native Effect-RPC `TeamPermissionError` or HTTP 403.
+import type { TeamUser } from "./team-auth.mts";
+
+export interface DeniedWsRpc {
+  tag: string;
+  commandType?: string;
+  reason: string;
+}
+
+export interface WsGuardResult {
+  /** Serialized payload to forward upstream, or null if every frame in the message was blocked. */
+  forward: string | null;
+  /** Serialized Effect-RPC Exit failure frames to return directly to the client. */
+  rejections: string[];
+  /** Denied operations for audit logging. */
+  denied: DeniedWsRpc[];
+}
+
+export interface DeniedHttpApi {
+  action: string;
+  reason: string;
+}
+
+/**
+ * Effect-RPC framing control tags scoped strictly to the caller's own WebSocket connection
+ * (keepalive, stream backpressure ack, and canceling this connection's own subscription stream).
+ */
+const CONTROL_TAGS = new Set(["Ping", "Pong", "Ack", "Interrupt"]);
+
+/** Explicit read-only Effect-RPC tags permitted for viewers. Fail-closed for everything else. */
+const VIEWER_ALLOWED_TAGS = new Set([
+  "server.getConfig",
+  "server.getUsageSummary",
+  "orchestration.subscribeShell",
+  "orchestration.getThreadProjection",
+  "orchestration.subscribeThread",
+  "orchestration.subscribe",
+  "scheduledTasks.subscribe",
+  "scheduledTasks.list",
+  "threadHandoff.options",
+  "assets.createUrl",
+  "preview.status",
+  "providers.list",
+]);
+
+/** Dispatch commands that are purely UI read-markers and safe for viewers. */
+const VIEWER_ALLOWED_DISPATCH_TYPES = new Set(["thread.visit"]);
+
+/** Explicit fail-closed Effect-RPC tags permitted for members (superset of viewer reads). */
+const MEMBER_ALLOWED_TAGS = new Set([
+  ...VIEWER_ALLOWED_TAGS,
+  "attachments.createUploadUrl",
+  "preview.close",
+  "server.setHtmlPreviewTheme",
+]);
+
+/** Explicit fail-closed `orchestration.dispatchCommand` types permitted for members. */
+const MEMBER_ALLOWED_DISPATCH_TYPES = new Set([
+  "thread.visit",
+  "message.dispatch",
+  "thread.group.set",
+  "thread.settle",
+  "thread.archive",
+  "thread.fork",
+  "thread.model-selection.set",
+  "thread.user-input.dismiss",
+]);
+
+/** Runtime modes safe for non-admin thread creation and messaging (strictly approval-required). */
+const MEMBER_SAFE_RUNTIME_MODES = new Set(["approval-required"]);
+
+/** Whether a thread or Room Bot runtimeMode is safe for non-admin members to message or fork. */
+export function isMemberSafeRuntimeMode(mode: string | null | undefined): boolean {
+  return typeof mode === "string" && MEMBER_SAFE_RUNTIME_MODES.has(mode);
+}
+
+/** Dispatch commands that require the target thread to be in a safe runtimeMode for non-admin members. */
+const MEMBER_THREAD_SCOPED_DISPATCH_TYPES = new Set([
+  "message.dispatch",
+  "thread.fork",
+  "thread.group.set",
+  "thread.settle",
+  "thread.archive",
+  "thread.model-selection.set",
+  "thread.user-input.dismiss",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasPathTraversal(rawPath: string): boolean {
+  return rawPath.includes("\\") || rawPath.includes("..") || /%2e|%2f|%5c/i.test(rawPath);
+}
+
+function makeEffectExitFailure(requestId: string, message: string): string {
+  return JSON.stringify({
+    _tag: "Exit",
+    requestId,
+    exit: {
+      _tag: "Failure",
+      cause: {
+        _tag: "Fail",
+        error: {
+          _tag: "TeamPermissionError",
+          message,
+        },
+      },
+    },
+  });
+}
+
+function checkRequestFrame(msg: Record<string, unknown>, user: TeamUser): DeniedWsRpc | null {
+  const tag = typeof msg.tag === "string" ? msg.tag.trim() : "";
+  const payload = isRecord(msg.payload) ? msg.payload : null;
+  const commandType = typeof payload?.type === "string" ? payload.type.trim() : undefined;
+
+  if (!tag) {
+    return { tag: "<missing>", reason: "Malformed RPC request." };
+  }
+
+  if (user.role === "viewer") {
+    if (VIEWER_ALLOWED_TAGS.has(tag)) return null;
+    if (tag === "orchestration.dispatchCommand" && commandType && VIEWER_ALLOWED_DISPATCH_TYPES.has(commandType)) {
+      return null;
+    }
+    return {
+      tag,
+      ...(commandType ? { commandType } : {}),
+      reason: "Read-only viewer cannot modify sessions or trigger actions.",
+    };
+  }
+
+  // Member role: strict fail-closed allowlist.
+  if (MEMBER_ALLOWED_TAGS.has(tag)) {
+    return null;
+  }
+
+  if (tag === "orchestration.dispatchCommand") {
+    if (!commandType) {
+      return { tag, reason: "Admin approval is required for malformed dispatch commands." };
+    }
+    if (MEMBER_ALLOWED_DISPATCH_TYPES.has(commandType)) {
+      return null;
+    }
+    if (commandType === "thread.create") {
+      const mode = typeof payload?.runtimeMode === "string" ? payload.runtimeMode : "";
+      if (MEMBER_SAFE_RUNTIME_MODES.has(mode)) return null;
+      return {
+        tag,
+        commandType: `thread.create:${mode || "unspecified"}`,
+        reason: "Admin approval is required to create threads above approval-required runtime mode.",
+      };
+    }
+    return {
+      tag,
+      commandType,
+      reason: "Admin approval is required for this action.",
+    };
+  }
+
+  return {
+    tag,
+    ...(commandType ? { commandType } : {}),
+    reason: "Admin approval is required for this action.",
+  };
+}
+
+/** Evaluate a client -> upstream T3 WebSocket message under Team Mode RBAC. */
+export function evaluateT3WsFrame(rawText: string, user: TeamUser, teamMode: boolean): WsGuardResult {
+  if (!teamMode || user.role === "admin") {
+    return { forward: rawText, rejections: [], denied: [] };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      forward: null,
+      rejections: [],
+      denied: [{ tag: "<invalid-json>", reason: "Invalid WebSocket frame dropped for non-admin user." }],
+    };
+  }
+
+  const isBatch = Array.isArray(parsed);
+  const frames: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  const allowed: unknown[] = [];
+  const rejections: string[] = [];
+  const denied: DeniedWsRpc[] = [];
+
+  for (const frame of frames) {
+    if (!isRecord(frame)) {
+      denied.push({ tag: "<invalid-frame>", reason: "Invalid WebSocket frame dropped for non-admin user." });
+      continue;
+    }
+    const frameTag = typeof frame._tag === "string" ? frame._tag : "";
+    if (CONTROL_TAGS.has(frameTag)) {
+      allowed.push(frame);
+      continue;
+    }
+    if (frameTag !== "Request") {
+      denied.push({ tag: frameTag || "<unknown>", reason: "Unsupported WebSocket frame for non-admin user." });
+      continue;
+    }
+    const refusal = checkRequestFrame(frame, user);
+    if (refusal) {
+      denied.push(refusal);
+      const id = frame.id !== undefined && frame.id !== null ? String(frame.id) : null;
+      if (id) rejections.push(makeEffectExitFailure(id, refusal.reason));
+      continue;
+    }
+    allowed.push(frame);
+  }
+
+  if (allowed.length === 0) {
+    return { forward: null, rejections, denied };
+  }
+  const forward = denied.length === 0
+    ? rawText
+    : JSON.stringify(isBatch ? allowed : allowed[0]);
+  return { forward, rejections, denied };
+}
+
+/**
+ * Evaluate a client -> upstream T3 WebSocket message under Team Mode RBAC, additionally verifying
+ * live thread `runtimeMode` before allowing a `member` to message, fork, or mutate an existing thread.
+ * Fails closed whenever the target thread's mode is above `approval-required` or cannot be verified.
+ */
+export async function evaluateT3WsFrameLive(
+  rawText: string,
+  user: TeamUser,
+  teamMode: boolean,
+  options: {
+    resolveThreadRuntimeMode?: (threadId: string) => Promise<string | null>;
+    safeCreatedThreads?: Set<string>;
+  } = {},
+): Promise<WsGuardResult> {
+  if (!teamMode || user.role === "admin") {
+    return { forward: rawText, rejections: [], denied: [] };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      forward: null,
+      rejections: [],
+      denied: [{ tag: "<invalid-json>", reason: "Invalid WebSocket frame dropped for non-admin user." }],
+    };
+  }
+
+  const isBatch = Array.isArray(parsed);
+  const frames: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  const allowed: unknown[] = [];
+  const rejections: string[] = [];
+  const denied: DeniedWsRpc[] = [];
+
+  for (const frame of frames) {
+    if (!isRecord(frame)) {
+      denied.push({ tag: "<invalid-frame>", reason: "Invalid WebSocket frame dropped for non-admin user." });
+      continue;
+    }
+    const frameTag = typeof frame._tag === "string" ? frame._tag : "";
+    if (CONTROL_TAGS.has(frameTag)) {
+      allowed.push(frame);
+      continue;
+    }
+    if (frameTag !== "Request") {
+      denied.push({ tag: frameTag || "<unknown>", reason: "Unsupported WebSocket frame for non-admin user." });
+      continue;
+    }
+    const refusal = checkRequestFrame(frame, user);
+    if (refusal) {
+      denied.push(refusal);
+      const id = frame.id !== undefined && frame.id !== null ? String(frame.id) : null;
+      if (id) rejections.push(makeEffectExitFailure(id, refusal.reason));
+      continue;
+    }
+
+    if (user.role === "member" && frame.tag === "orchestration.dispatchCommand" && isRecord(frame.payload)) {
+      const commandType = typeof frame.payload.type === "string" ? frame.payload.type.trim() : "";
+      if (commandType === "thread.create") {
+        const createdId = typeof frame.payload.threadId === "string" ? frame.payload.threadId.trim() : "";
+        if (createdId) options.safeCreatedThreads?.add(createdId);
+      } else if (MEMBER_THREAD_SCOPED_DISPATCH_TYPES.has(commandType)) {
+        const targetField = commandType === "thread.fork" ? frame.payload.sourceThreadId : frame.payload.threadId;
+        const targetThreadId = typeof targetField === "string" ? targetField.trim() : "";
+        let threadAllowed = false;
+        let reason = "Only an admin can interact with threads running above approval-required mode.";
+
+        if (!targetThreadId) {
+          reason = "Missing target thread id.";
+        } else {
+          const liveMode = options.resolveThreadRuntimeMode
+            ? await options.resolveThreadRuntimeMode(targetThreadId).catch(() => null)
+            : null;
+          if (isMemberSafeRuntimeMode(liveMode)) {
+            threadAllowed = true;
+          } else if (liveMode === null && options.safeCreatedThreads?.has(targetThreadId)) {
+            threadAllowed = true;
+          }
+        }
+
+        if (!threadAllowed) {
+          denied.push({ tag: "orchestration.dispatchCommand", commandType, reason });
+          const id = frame.id !== undefined && frame.id !== null ? String(frame.id) : null;
+          if (id) rejections.push(makeEffectExitFailure(id, reason));
+          continue;
+        }
+        if (commandType === "thread.fork") {
+          const forkedId = typeof frame.payload.targetThreadId === "string" ? frame.payload.targetThreadId.trim() : "";
+          if (forkedId) options.safeCreatedThreads?.add(forkedId);
+        }
+      }
+    }
+
+    allowed.push(frame);
+  }
+
+  if (allowed.length === 0) {
+    return { forward: null, rejections, denied };
+  }
+  const forward = denied.length === 0
+    ? rawText
+    : JSON.stringify(isBatch ? allowed : allowed[0]);
+  return { forward, rejections, denied };
+}
+
+const T3_THREAD_HISTORY_RE = /^\/api\/orchestration\/threads\/[^/]+\/history$/;
+const T3_DEVICE_STREAM_RE = /^\/api\/device-hub\/vendor\/[a-zA-Z0-9_-]+\/helper\/[^/]+\/stream\.mjpeg$/;
+
+/**
+ * Check whether an HTTP request proxied to T3 (`/t3/*` or `/t3/environments/:id/*`) is allowed
+ * for this Team Mode caller. Fail-closed for both GET/HEAD and mutating methods.
+ */
+export function isT3HttpAllowed(method: string | undefined, t3Path: string, user: TeamUser, teamMode: boolean): boolean {
+  if (!teamMode || user.role === "admin") return true;
+  const upper = (method ?? "GET").toUpperCase();
+  const cleanPath = t3Path.split(/[?#]/, 1)[0] ?? "";
+  if (!cleanPath.startsWith("/") || hasPathTraversal(cleanPath)) return false;
+
+  if (upper === "GET" || upper === "HEAD") {
+    return (
+      cleanPath === "/.well-known/t3/environment" ||
+      cleanPath === "/api/voice/status" ||
+      cleanPath.startsWith("/api/assets/") ||
+      cleanPath.startsWith("/api/attachments/") ||
+      T3_THREAD_HISTORY_RE.test(cleanPath) ||
+      T3_DEVICE_STREAM_RE.test(cleanPath)
+    );
+  }
+
+  if (user.role === "viewer") return false;
+  if (upper !== "POST") return false;
+  return (
+    cleanPath === "/api/attachments" ||
+    cleanPath.startsWith("/api/attachments/") ||
+    cleanPath === "/api/voice/transcribe"
+  );
+}
+
+const ROUTINE_GATE_TEST_RE = /^\/api\/bots\/[^/]+\/routines\/[^/]+\/test-gate$/;
+const BOT_ADMIN_OP_RE = /^\/api\/bots\/[^/]+\/(failover|snapshot)$/;
+const REVIEWED_ACTION_FINALIZE_RE = /^\/api\/reviewed-actions\/[^/]+\/(send|decline)$/;
+
+/**
+ * Centralized Team Mode RBAC gate for authenticated gateway `/api/*` routes.
+ * Complements route-level guards with fail-closed coverage across T3 extensions, MCP,
+ * machines/handoffs/cluster, routine gate-test shell execution, system updates, and
+ * viewer read-only enforcement.
+ */
+export function evaluateGatewayApiAccess(
+  method: string | undefined,
+  pathname: string,
+  user: TeamUser,
+  teamMode: boolean,
+): DeniedHttpApi | null {
+  if (!teamMode || user.role === "admin") return null;
+  const upper = (method ?? "GET").toUpperCase();
+  const cleanPath = pathname.split(/[?#]/, 1)[0] ?? "";
+  if (hasPathTraversal(cleanPath)) {
+    return { action: "api.access", reason: "Invalid request path." };
+  }
+  const isRead = upper === "GET" || upper === "HEAD";
+
+  // Admin-only routes (all methods).
+  if (cleanPath === "/api/vault" || cleanPath.startsWith("/api/vault/")) {
+    return { action: "vault.access", reason: "Only an admin can access the Vault." };
+  }
+  if (cleanPath === "/api/secrets/reveal") {
+    return { action: "secret.reveal", reason: "Only an admin can reveal secrets." };
+  }
+  if (cleanPath === "/api/audit") {
+    return { action: "audit.read", reason: "Only an admin can view the audit log." };
+  }
+  if (cleanPath === "/api/t3/guest-shares" || cleanPath.startsWith("/api/t3/guest-shares/")) {
+    return { action: "t3.guest-share", reason: "Only an admin can manage guest share links." };
+  }
+  if (cleanPath.startsWith("/api/t3/providers/auth/")) {
+    return { action: "t3.provider-auth", reason: "Only an admin can manage provider authentication." };
+  }
+  if (ROUTINE_GATE_TEST_RE.test(cleanPath)) {
+    return { action: "routine.test-gate", reason: "Only an admin can run routine gate scripts." };
+  }
+  if (REVIEWED_ACTION_FINALIZE_RE.test(cleanPath)) {
+    return { action: "reviewed-action.decide", reason: "Only an admin can send or decline reviewed drafts." };
+  }
+
+  // Admin-only mutating route prefixes (members & viewers blocked on writes).
+  if (!isRead) {
+    if (
+      cleanPath === "/api/t3" || cleanPath.startsWith("/api/t3/") ||
+      cleanPath === "/api/mcp" || cleanPath.startsWith("/api/mcp/") ||
+      cleanPath === "/api/handoff" || cleanPath.startsWith("/api/handoff/") ||
+      cleanPath === "/api/machines" || cleanPath.startsWith("/api/machines/") ||
+      cleanPath === "/api/cluster" || cleanPath.startsWith("/api/cluster/") ||
+      cleanPath === "/api/system" || cleanPath.startsWith("/api/system/") ||
+      cleanPath === "/api/updates" || cleanPath.startsWith("/api/updates/") ||
+      cleanPath === "/api/settings" ||
+      cleanPath === "/api/access" || cleanPath.startsWith("/api/access/") ||
+      cleanPath === "/api/telemetry" || cleanPath.startsWith("/api/telemetry/") ||
+      cleanPath === "/api/voice/cloud" ||
+      BOT_ADMIN_OP_RE.test(cleanPath)
+    ) {
+      return { action: "api.admin-write", reason: "Admin approval is required for this gateway action." };
+    }
+  }
+
+  // Viewers are strictly read-only on all remaining gateway API routes (except read-only batch preview fetch).
+  if (user.role === "viewer" && !isRead && !(upper === "POST" && cleanPath === "/api/thread-previews")) {
+    return { action: "api.viewer-write", reason: "Read-only viewers cannot modify Threebot resources." };
+  }
+
+  return null;
+}
