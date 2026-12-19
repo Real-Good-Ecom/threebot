@@ -226,6 +226,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#asking-for-a-new-password-token-or-key">Asking for a new password, token or key</a>
     <a class="sub" href="#if-you-paste-a-secret-into-chat">If you paste a secret into chat</a>
     <a href="#contact-info">Contact info</a>
+    <a href="#pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
@@ -295,6 +296,13 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>The Bot doesn&#39;t ask again. It calls <code>request_secret</code> with <code>value</code> set to exactly what you pasted and <code>delivery: &quot;file&quot;</code> (no card is shown), saves the file it returns with <code>vault_save_login</code> as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.</p>
 <h2 id="contact-info">Contact info</h2>
 <p>Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren&#39;t saved, it asks in chat, then saves them with <code>vault_save_contact</code>.</p>
+<h2 id="pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</h2>
+<p>Off until you connect an account, and it makes no network call until you press <strong>List vaults</strong> or <strong>Pull</strong>. <strong>Settings › Vault › New item › Pull from 1Password…</strong> reads one vault through 1Password&#39;s own <code>op</code> command-line tool (<a href="https://developer.1password.com/docs/cli/get-started/" rel="noopener">install it first</a>) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.</p>
+<p>It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from <code>vault.enc</code>. Service accounts can&#39;t read Personal, Private or Employee vaults, so connect a vault made for this.</p>
+<p>What a pull does:</p>
+<ul><li>Saves <code>Login</code>, <code>Password</code> and <code>API Credential</code> items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.</li><li>Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.</li><li>Leaves <strong>Bots can read this</strong> off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.</li><li>Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (<strong>Disconnect</strong>) keeps the logins it pulled.</li></ul>
+<p>The token is a credential: it lives in the same encrypted <code>vault.enc</code> as the logins, is never shown again in the app, never appears in <code>vault_list</code>, a CSV export or a Bot&#39;s context, and is passed to <code>op</code> through its environment rather than its arguments. Disconnecting wipes it.</p>
+<p>A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See <a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#1password-vault-source-opt-in" rel="noopener">PRIVACY.md</a> for what leaves this machine.</p>
     </div>
   </article>
 </main>

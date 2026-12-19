@@ -81,7 +81,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       }
       if (!url) {
         stage = "sign";
-        if (resource._tag === "workspace-file") workspaceClient(resource.threadId);
+        if (resource._tag !== "attachment") workspaceClient(resource.threadId);
         url = await workspaceAssetUrl(resource, ownerThreadId);
         if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
       }

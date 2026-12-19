@@ -53,7 +53,8 @@ export type RichMarkdownProps = {
 const EMPTY_BOTS: { slug: string; name: string }[] = [];
 const StreamingMermaidContext = createContext(false);
 
-const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
+/** The links a message keeps by default: thread and Bot links, then react-markdown's safe URLs. */
+export const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
   parseThreadLink(url) || url.startsWith("bot:") ? url : defaultUrlTransform(url);
 
 function literalCode(node: ExtraProps["node"]) {

@@ -1,61 +1,76 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
-import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { isPermanentAssetError, workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
 import { workspaceFileSnapshot, type WorkspaceSnapshotResult } from "../lib/fileSnapshots";
-import { workspaceFileKind, workspaceLinkPath, type LibraryResource } from "../lib/workspaceLinks";
+import { localImagePath, workspaceFileKind, workspaceLinkPath, type LibraryResource, type MediaFileResource, type WorkspaceResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { IconButton, Modal } from "./ui";
 import { optionalView } from "./optionalView";
 import { ImageViewer, useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./PageCard.css";
 
-export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
+/** `assetOwner`: whose deletion takes the pictures this scope keeps (default: the conversation, `view:<thread>`). */
+export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; assetOwner?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
 
 export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const workspace = useContext(WorkspaceFileContext);
   const path = typeof src === "string" && workspace ? workspaceLinkPath(src, workspace.workspaceRoot, workspace.fromPath) : null;
   const threadId = workspace?.threadId;
   const itemId = workspace?.itemId;
-  const remote = !path && typeof src === "string" && /^(https?:)?\/\//i.test(src) ? src : null;
+  const assetOwner = workspace?.assetOwner;
+  // A picture elsewhere on the host (a screenshot in /tmp, say) is read through T3's media-file grant,
+  // as T3 Code draws it. It has no message snapshot: T3 only keeps those for workspace files.
+  const hostPath = !path && typeof src === "string" && threadId ? localImagePath(src) : null;
+  const resource: WorkspaceResource | MediaFileResource | null = !threadId ? null
+    : path ? { _tag: "workspace-file", threadId, path }
+    : hostPath ? { _tag: "media-file", threadId, path: hostPath } : null;
+  const remote = !path && !hostPath && typeof src === "string" && /^(https?:)?\/\//i.test(src) ? src : null;
   const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState<false | "error" | "unavailable">(false);
+  const [error, setError] = useState<false | "error" | "unavailable" | "missing">(false);
   const [attempt, setAttempt] = useState(0);
-  const snapshot = workspace && threadId && itemId && !threadId.startsWith("environment:") ? { workspaceRoot: workspace.workspaceRoot, threadId, itemId } : undefined;
-  const viewerImage: ViewerImage | null = path && threadId ? { key: `workspace:${itemId ?? "live"}:${path}`, alt: alt ?? "", name: path.split("/").at(-1), resource: { _tag: "workspace-file", threadId, path }, snapshot }
+  const snapshot = path && workspace && threadId && itemId && !threadId.startsWith("environment:") ? { workspaceRoot: workspace.workspaceRoot, threadId, itemId } : undefined;
+  const name = (path ?? hostPath)?.split(/[\\/]/).at(-1);
+  const viewerImage: ViewerImage | null = path && resource ? { key: `workspace:${itemId ?? "live"}:${path}`, alt: alt ?? "", name, resource, snapshot }
+    : hostPath && resource ? { key: `media:${hostPath}`, alt: alt ?? "", name, resource }
     : remote ? { key: `remote:${remote}`, alt: alt ?? "", src: remote } : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
   useEffect(() => {
     setUrl(null); setError(false);
-    if (!path) return;
+    if (!path && !hostPath) return;
     if (!threadId) { setError("error"); return; }
     let live = true;
+    let signFailure: unknown;
     Promise.resolve().then(async () => {
-      if (snapshot) {
+      if (path && snapshot) {
         const result = await workspaceFileSnapshot(snapshot.workspaceRoot, snapshot.threadId, snapshot.itemId, path);
         if (result.kind === "ready") return result.snapshot.url;
         if (result.kind === "missing" || result.kind === "unavailable") throw Object.assign(new Error("unavailable"), { unavailable: true });
       }
       workspaceClient(threadId);
       // An inline picture is kept on sight: one request, and it is there on the next cold start.
-      const resource = { _tag: "workspace-file" as const, threadId, path };
-      return assetSource(() => workspaceAssetUrl(resource), assetKey(resource, threadId), { owner: `view:${threadId}` });
+      const resource = path ? { _tag: "workspace-file" as const, threadId, path } : { _tag: "media-file" as const, threadId, path: hostPath! };
+      const sign = () => workspaceAssetUrl(resource).catch((err: unknown) => { signFailure = err; throw err; });
+      return assetSource(sign, assetKey(resource, threadId), { owner: assetOwner ?? `view:${threadId}` });
     }).then((source) => {
       if (!isAssetSource(source)) throw new Error("Invalid asset response");
       if (live) setUrl(source);
     }).catch((err: unknown) => {
-      if (live) setError((err as { unavailable?: boolean })?.unavailable ? "unavailable" : "error");
+      if (!live) return;
+      // A host file T3 refused for good (gone, not a picture) says so instead of offering a retry that can't pass.
+      setError((err as { unavailable?: boolean })?.unavailable ? "unavailable" : hostPath && isPermanentAssetError(signFailure) ? "missing" : "error");
     });
     return () => { live = false; };
-  }, [path, threadId, itemId, workspace?.workspaceRoot, attempt]);
-  if (!path || !workspace) {
+  }, [path, hostPath, threadId, itemId, workspace?.workspaceRoot, assetOwner, attempt]);
+  if ((!path && !hostPath) || !workspace) {
     if (!remote) return <span>{alt ?? "Image unavailable"}</span>;
     return <InlineImage buttonRef={ref} src={remote} alt={alt} onOpen={open} viewer={viewer} />;
   }
   if (error === "unavailable") return <span role="status">This image's saved snapshot is no longer available.</span>;
+  if (error === "missing") return <span role="status" title={hostPath ?? undefined}>{alt ? `Image unavailable: ${alt}` : `Image unavailable: ${name ?? "file not found"}`}</span>;
   if (error) return <span role="status">Couldn't load image. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></span>;
   if (!url) return <span role="status">Loading image…</span>;
-  return <InlineImage buttonRef={ref} src={url} alt={alt} onOpen={open} viewer={viewer} onError={() => { const key = assetKey({ _tag: "workspace-file", threadId, path }, threadId ?? undefined); if (key) void dropAsset(key); setError("error"); }} />;
+  return <InlineImage buttonRef={ref} src={url} alt={alt} onOpen={open} viewer={viewer} onError={() => { const key = resource ? assetKey(resource, threadId ?? undefined) : null; if (key) void dropAsset(key); setError("error"); }} />;
 }
 
 /** The tappable thumbnail of a chat image. Enter and Space open it, as on any button. */

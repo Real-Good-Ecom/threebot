@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react";
-import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { isPermanentAssetError, workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, localAssetUrl, promptly } from "../lib/assetCopies";
 import { copyImage, CopyImageError } from "../lib/copyImage";
 import { workspaceFileSnapshot } from "../lib/fileSnapshots";
@@ -16,7 +16,7 @@ const MAX_SCALE = 6;
 const DOUBLE_TAP_SCALE = 2.5;
 
 async function signedUrl(resource: LibraryResource, scopeThreadId: string | null) {
-  if (resource._tag === "workspace-file") workspaceClient(resource.threadId);
+  if (resource._tag !== "attachment") workspaceClient(resource.threadId);
   const url = await workspaceAssetUrl(resource, scopeThreadId);
   if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
   return url;
@@ -44,7 +44,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), images.length - 1));
   const image = images[index];
   const scopeThreadId = image.scopeThreadId ?? galleryThreadId;
-  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "ready"; url: string }>({ kind: "loading" });
+  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "missing" } | { kind: "ready"; url: string }>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>(REST);
   const [gesturing, setGesturing] = useState(false);
@@ -116,7 +116,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         if (copy) return copy; throw error;
       })
       .then((url) => { if (live) setState({ kind: "ready", url }); })
-      .catch((error) => { if (live) setState(error instanceof SnapshotUnavailableError ? { kind: "unavailable" } : { kind: "error" }); });
+      .catch((error) => { if (live) setState(error instanceof SnapshotUnavailableError ? { kind: "unavailable" } : resource._tag === "media-file" && isPermanentAssetError(error) ? { kind: "missing" } : { kind: "error" }); });
     return () => { live = false; };
   }, [resourceKey, snapshotKey, image.src, attempt, scopeThreadId]);
 
@@ -333,6 +333,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         {state.kind === "loading" && <p role="status" className="image-viewer-note">Loading image…</p>}
         {state.kind === "error" && <div role="alert" className="image-viewer-note"><p>Couldn't open this image. It may be unavailable or access may have expired.</p><button type="button" className="image-viewer-retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
         {state.kind === "unavailable" && <div role="alert" className="image-viewer-note"><p>This file's saved snapshot is no longer available.</p></div>}
+        {state.kind === "missing" && <div role="alert" className="image-viewer-note"><p>This image isn't available: its computer can't find or show it.</p></div>}
         {state.kind === "ready" && <img ref={picture} key={state.url} src={state.url} alt={image.alt} draggable={false} className="image-viewer-image" data-gesturing={gesturing ? "" : undefined}
           style={{ transform: `translate3d(${view.x + swipe}px, ${view.y}px, 0) scale(${view.scale})` }} onError={() => {
             // A signed picture that will not load (offline, expired) is drawn from this device's copy once.

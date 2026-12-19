@@ -65,6 +65,19 @@ export const vaultApi = {
 
 export const exportUrl = (type: "login" | "contact") => `/api/vault/export.csv${type === "contact" ? "?type=contact" : ""}`;
 
+/** A password manager the Vault pulls logins from. The service-account token itself never comes back here. */
+export type VaultSource = { id: "1password"; vaultId: string; vaultName: string; lastPullAt: string | null };
+export type OnePasswordVault = { id: string; name: string };
+export type PullCounts = { added: number; updated: number; skipped: number; ignored: number; source: VaultSource | null };
+
+export const vaultSourceApi = {
+  get: () => req<{ onepassword: VaultSource | null }>("/api/vault/sources").then((r) => r.onepassword),
+  save: (input: { token?: string; vaultId: string; vaultName: string }) => req<VaultSource | null>("/api/vault/sources/1password", { method: "PUT", body: JSON.stringify(input) }),
+  disconnect: () => req<{ ok: true }>("/api/vault/sources/1password", { method: "DELETE" }),
+  vaults: (token?: string) => req<{ vaults: OnePasswordVault[] }>("/api/vault/1password/vaults", { method: "POST", body: JSON.stringify(token ? { token } : {}) }).then((r) => r.vaults),
+  pull: (input: { token?: string; vaultId: string; vaultName: string }) => req<PullCounts>("/api/vault/1password/pull", { method: "POST", body: JSON.stringify(input) }),
+};
+
 /** Same rule as the gateway: the website's hostname without a leading "www.". */
 export function siteDomain(website: string | undefined | null): string {
   const s = String(website ?? "").trim();
