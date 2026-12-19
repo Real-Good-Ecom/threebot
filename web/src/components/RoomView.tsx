@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import type { UrlTransform } from "react-markdown";
 import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
@@ -6,7 +7,11 @@ import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./
 import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
-import { RichMarkdown } from "./RichMarkdown";
+import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
+import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
+import { MessageImages } from "./ImageViewer";
+import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { parseThreadLink } from "../lib/botMessages";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
@@ -29,6 +34,38 @@ import { useT, type TranslateFn } from "../i18n";
 import "../mobile-chat.css";
 
 type Reply = RoomLine;
+
+/**
+ * A link in a room reply: Bot mentions, thread links and web, mail and phone links as before; anything
+ * else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
+ */
+function RoomLink({ href, children, node, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  // This app's own query routes (`/?item=…` board links, `?bot=…`) are links too; its paths are not.
+  if (href && (href.startsWith("bot:") || parseThreadLink(href) || /^\/?\?/.test(href) || /^(https?:|mailto:|tel:)/i.test(href) || href.startsWith("//") || href.startsWith("#"))) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
+  return <>{children}</>;
+}
+
+const ROOM_REPLY_COMPONENTS = { a: RoomLink, img: WorkspaceMessageImage };
+// A room reply opens no files. The context is there for its pictures.
+const openNoFile = () => {};
+
+/**
+ * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
+ * whether a workspace file or (by absolute path) a picture elsewhere on its machine. The copies kept
+ * belong to the room, so deleting it takes them.
+ */
+export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
+  const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
+  const workspace = useMemo(() => (member.threadId ? { workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, openFile: openNoFile } : null), [workspaceRoot, member.threadId, roomId]);
+  // Only an image's source is kept as written; links are drawn by RoomLink.
+  const urlTransform = useCallback<UrlTransform>((url, key, node) =>
+    key === "src" && node?.tagName === "img" && (localImagePath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+  return <WorkspaceFileContext value={workspace}>
+    <MessageImages>
+      <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>
+    </MessageImages>
+  </WorkspaceFileContext>;
+}
 type EventRow = { kind: "event"; id: string; at: string; text: string; tone?: "danger" };
 type TimelineRow =
   | { kind: "user"; id: string; at: string; turn: RoomTurn }
@@ -366,7 +403,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? t("rooms.lateSuffix") : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-                  <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
+                  <RoomReplyMarkdown roomId={roomId} member={row.reply.member} bots={botNames}>{row.reply.text}</RoomReplyMarkdown>
                 </div>
               </div>
             </div>

@@ -10,11 +10,16 @@ import { threadTarget } from "../lib/t3";
 import { linkedWaitingRequest } from "../lib/t3Cards";
 import type { Bot } from "../lib/types";
 import { RichMarkdown } from "./RichMarkdown";
+import { WorkspaceMessageImage } from "./WorkspaceResource";
+import { MessageImages } from "./ImageViewer";
 import { MachineBadge } from "./MachineBadge";
 import { IconButton, Pill, Spinner } from "./ui";
 import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+// T3's link can read and message a thread but not sign its files: a picture by local path shows its
+// alt text (never a request for that path to this app), a web picture opens in the viewer.
+const REMOTE_COMPONENTS = { img: WorkspaceMessageImage };
 
 export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: string; onBack?: () => void }) {
   const target = threadTarget(threadId);
@@ -172,7 +177,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {items.length > 0 && items[0].position > 0 && <p className="mt-2 text-center text-[12px] text-muted">Showing the latest messages. Earlier ones are in T3 Code on {machine?.label ?? "that machine"}.</p>}
           {items.map((item) => item.type === "user_message"
             ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}>{item.text}</div></div>
-            : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><RichMarkdown>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></div></div>)}
+            : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><MessageImages><RichMarkdown components={REMOTE_COMPONENTS}>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></MessageImages></div></div>)}
           {(Object.keys(waiting).length > 0 || thread?.status === "waiting") && (
             <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
               {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}

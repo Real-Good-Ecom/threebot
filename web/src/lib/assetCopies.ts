@@ -33,8 +33,8 @@ export function promptly(sign: () => Promise<string>): Promise<string> {
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Signing timed out")), SIGN_PATIENCE_MS); });
   return Promise.race([sign(), late]).finally(() => clearTimeout(timer));
 }
-/** A workspace file can change under the same path; attachments and tool images never do. */
-const immutable = (key: string) => !key.startsWith("workspace:");
+/** A workspace or host file can change under the same path; attachments and tool images never do. */
+const immutable = (key: string) => !key.startsWith("workspace:") && !key.startsWith("media:");
 /** Fetches in flight, so two placements of the same picture share one request. */
 const pending = new Map<string, Promise<string | null>>();
 /** Object URLs are cheap but must be revoked; one per key, and only while its record is fresh and stored. */
@@ -74,6 +74,7 @@ export function assetKey(resource: Record<string, unknown>, scope?: string): str
   }
   if (resource._tag === "tool-output-image" && typeof resource.itemId === "string") return `tool-image:${String(resource.threadId ?? scope ?? "")}:${resource.itemId}:${String(resource.index ?? 0)}`;
   if (resource._tag === "workspace-file" && typeof resource.path === "string") return `workspace:${String(resource.threadId ?? scope ?? "")}:${resource.path}`;
+  if (resource._tag === "media-file" && typeof resource.path === "string") return `media:${String(resource.threadId ?? scope ?? "")}:${resource.path}`;
   return null;
 }
 

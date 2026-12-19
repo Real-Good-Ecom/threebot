@@ -4,7 +4,7 @@ import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRoun
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
 import { HelpTip } from "./HelpTip";
 import { toast, useApp } from "../store";
-import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, type ContactInput, type LoginInput, type VaultContact, type VaultItem, type VaultLogin } from "../lib/vault";
+import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
 import { parseVaultCsv, type CsvImport } from "../lib/vaultCsv";
 import { siteIconUrl } from "../lib/siteIcons";
 
@@ -12,7 +12,7 @@ import { siteIconUrl } from "../lib/siteIcons";
 // contact info, and a dialog per item. Passwords are fetched only to reveal or copy them.
 
 type Tab = "all" | "login" | "payment" | "contact";
-type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" };
+type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" } | { kind: "1password" };
 
 export function VaultPane() {
   const items = useApp((s) => s.vault);
@@ -101,6 +101,7 @@ export function VaultPane() {
                 <MenuButton icon={<UserRound size={14} />} onClick={() => openFromMenu({ kind: "new", type: "contact" })}>Contact info</MenuButton>
                 <div className="my-1 h-px bg-line" />
                 <MenuButton icon={<FileUp size={14} />} onClick={() => openFromMenu({ kind: "import" })}>Import from CSV…</MenuButton>
+                <MenuButton icon={<Download size={14} />} onClick={() => openFromMenu({ kind: "1password" })}>Pull from 1Password…</MenuButton>
               </div>
             </>
           )}
@@ -145,6 +146,7 @@ export function VaultPane() {
       {sheet?.kind === "edit" && <EditDialog item={items?.find((i) => i.id === sheet.id) ?? null} onClose={() => setSheet({ kind: "view", id: sheet.id })} />}
       {sheet?.kind === "new" && <EditDialog type={sheet.type} item={null} onClose={() => setSheet(null)} />}
       {sheet?.kind === "import" && <ImportDialog onClose={() => setSheet(null)} />}
+      {sheet?.kind === "1password" && <OnePasswordDialog onClose={() => setSheet(null)} />}
     </div>
   );
 }
@@ -585,6 +587,159 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       )}
       {error && <div className="mt-3 text-[13px] text-danger">{error}</div>}
       <p className="mt-4 text-[12px] text-muted">Delete the exported file afterwards; it holds your passwords in plain text.</p>
+    </Sheet>
+  );
+}
+
+/**
+ * Settings › Vault › Pull from 1Password: paste a service-account token, pick one vault, press Pull.
+ * Reads through 1Password's `op` CLI; nothing is ever written back to 1Password.
+ */
+function OnePasswordDialog({ onClose }: { onClose: () => void }) {
+  const [source, setSource] = useState<VaultSource | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [token, setToken] = useState("");
+  const [vaults, setVaults] = useState<OnePasswordVault[] | null>(null);
+  const [vaultId, setVaultId] = useState("");
+  const [busy, setBusy] = useState<"" | "list" | "pull" | "disconnect">("");
+  const [error, setError] = useState("");
+  const [pulled, setPulled] = useState<PullCounts | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    vaultSourceApi.get()
+      .then((saved) => { if (active) { setSource(saved); setVaultId(saved?.vaultId ?? ""); } })
+      .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : "Couldn't read the Vault sources"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  // A dialog that closed must not set state from a late answer. React's Strict Mode mounts, cleans
+  // up and mounts again, so the flag is set in the effect body rather than only in the initializer.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  // List vaults only previews what the token can read: Pull is what saves the connection.
+  const list = async () => {
+    setBusy("list");
+    setError("");
+    setPulled(null);
+    try {
+      const found = await vaultSourceApi.vaults(token.trim() || undefined);
+      if (!mounted.current) return;
+      setVaults(found);
+      setVaultId((current) => (found.some((v) => v.id === current) ? current : found.length === 1 ? found[0].id : ""));
+      if (!found.length) setError("That token can't see any vaults. Service accounts don't reach Personal, Private or Employee vaults.");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const pull = async () => {
+    const chosen = vaults?.find((v) => v.id === vaultId);
+    setBusy("pull");
+    setError("");
+    try {
+      const counts = await vaultSourceApi.pull({ ...(token.trim() ? { token: token.trim() } : {}), vaultId, vaultName: chosen?.name ?? (source?.vaultId === vaultId ? source.vaultName : "") });
+      // The Vault itself is shared state: it reloads even if this dialog closed mid-pull.
+      const refreshed = await vaultApi.list().catch(() => null);
+      if (refreshed) useApp.setState({ vault: refreshed });
+      else toast("Pulled, but couldn't refresh Vault. Reopen Vault to reload it.");
+      if (!mounted.current) return;
+      setPulled(counts);
+      setSource(counts.source);
+      setToken("");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const disconnect = async () => {
+    setBusy("disconnect");
+    setError("");
+    try {
+      await vaultSourceApi.disconnect();
+      if (!mounted.current) return;
+      setSource(null);
+      setToken("");
+      setVaults(null);
+      setVaultId("");
+      setPulled(null);
+      toast("Disconnected 1Password. Vault items it pulled stay.");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const connected = source ? source.vaultName || source.vaultId : "";
+  const canPull = Boolean(vaultId) && (Boolean(token.trim()) || Boolean(source)) && !busy;
+
+  return (
+    <Sheet
+      title="Pull from 1Password"
+      icon={<KeyRound size={18} className="text-muted" />}
+      onClose={onClose}
+      footer={
+        <>
+          {source && <Pill variant="ghost" className="!text-danger" onClick={disconnect} disabled={Boolean(busy)}>{busy === "disconnect" && <Spinner />} Disconnect</Pill>}
+          <span className="flex-1" />
+          <Pill variant="soft" onClick={list} disabled={Boolean(busy) || (!token.trim() && !source)}>{busy === "list" && <Spinner />} List vaults</Pill>
+          <Pill onClick={pull} disabled={!canPull}>{busy === "pull" && <Spinner />} Pull</Pill>
+        </>
+      }
+    >
+      <p className="text-[13px] text-muted">Threebot reads one vault with 1Password's <code>op</code> command-line tool and a service-account token, then saves the logins here. Nothing is written back to 1Password.</p>
+      {loading ? (
+        <div className="grid h-16 place-items-center text-muted"><Spinner /></div>
+      ) : (
+        <>
+          {source && (
+            <div className="mt-3 rounded-xl border border-line px-3.5 py-3 text-[13px]">
+              <div className="truncate font-medium">Connected to {connected}</div>
+              <div className="mt-0.5 text-muted">{source.lastPullAt ? `Last pulled ${new Date(source.lastPullAt).toLocaleString()}` : "Not pulled yet"}</div>
+            </div>
+          )}
+          <div className="mt-3">
+            <Field label="Service-account token" hint={source ? "Leave empty to keep the token you saved." : "Create one in 1Password under Developer › Service Accounts."}>
+              <PasswordInput value={token} onChange={setToken} placeholder={source ? "Saved token" : "ops_…"} />
+            </Field>
+          </div>
+          {/* The token is read by the gateway and never returned to this page. */}
+          <p className="mt-3 text-[12px] text-muted">
+            Needs the 1Password CLI installed. <a href="https://developer.1password.com/docs/cli/get-started/" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2 hover:text-fg">Install 1Password CLI</a>
+          </p>
+          {vaults && (
+            <div className="mt-3">
+              <Field label="Vault">
+                <select aria-label="1Password vault" value={vaultId} onChange={(e) => setVaultId(e.target.value)} className="settings-select w-full">
+                  <option value="">Choose a vault</option>
+                  {vaults.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                </select>
+              </Field>
+            </div>
+          )}
+          {pulled && (
+            <div className="mt-3 rounded-xl border border-line px-3.5 py-3 text-[13px]">
+              <div className="font-medium">Pulled from {pulled.source?.vaultName || pulled.source?.vaultId}</div>
+              <div className="mt-0.5 text-muted">
+                {pulled.added} added{pulled.updated ? `, ${pulled.updated} updated` : ""}{pulled.skipped ? `, ${pulled.skipped} already saved` : ""}
+                {pulled.ignored ? ` · ${pulled.ignored} item${pulled.ignored === 1 ? "" : "s"} Threebot doesn't keep (notes, cards, documents)` : ""}
+              </div>
+            </div>
+          )}
+          {error && <div className="mt-3 text-[13px] text-danger">{error}</div>}
+          <p className="mt-4 text-[12px] text-muted">The vault you connect becomes visible to every Bot, minus passwords: Bots see the titles, sites, usernames and hints. Pulled logins fill pages only; none is readable by a Bot until you turn on “Bots can read this” for it here.</p>
+        </>
+      )}
     </Sheet>
   );
 }

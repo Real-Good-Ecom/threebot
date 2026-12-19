@@ -53,3 +53,20 @@ The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly
 ## Contact info
 
 Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren't saved, it asks in chat, then saves them with `vault_save_contact`.
+
+## Pulling logins from 1Password (optional)
+
+Off until you connect an account, and it makes no network call until you press **List vaults** or **Pull**. **Settings › Vault › New item › Pull from 1Password…** reads one vault through 1Password's own `op` command-line tool ([install it first](https://developer.1password.com/docs/cli/get-started/)) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.
+
+It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from `vault.enc`. Service accounts can't read Personal, Private or Employee vaults, so connect a vault made for this.
+
+What a pull does:
+
+- Saves `Login`, `Password` and `API Credential` items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.
+- Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.
+- Leaves **Bots can read this** off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.
+- Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (**Disconnect**) keeps the logins it pulled.
+
+The token is a credential: it lives in the same encrypted `vault.enc` as the logins, is never shown again in the app, never appears in `vault_list`, a CSV export or a Bot's context, and is passed to `op` through its environment rather than its arguments. Disconnecting wipes it.
+
+A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See [PRIVACY.md](../PRIVACY.md#1password-vault-source-opt-in) for what leaves this machine.

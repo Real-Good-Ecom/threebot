@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
-import { defaultUrlTransform, type ExtraProps } from "react-markdown";
+import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
@@ -15,7 +15,7 @@ import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { MessageReviews, ReviewCards } from "./MessageReviews";
-import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { keepsLocalImageSrc, workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
 import { FileCard as DocumentCard } from "./FileCard";
 import { MessageFileStack } from "./MessageFileStack";
@@ -721,7 +721,7 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       </button>
       {open && (
         <div id={bodyId} className="mt-2 w-full max-w-[640px] min-w-0 rounded-2xl bg-card px-3.5 py-2.5 text-left">
-          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><MessageImages><MessageContent text={entry.text} /></MessageImages></div>
+          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><ReportScope sender={remote && entry.sender ? entry.sender : null}><MessageImages><MessageContent text={entry.text} /></MessageImages></ReportScope></div>
           <div className="mt-1.5 flex items-center justify-between gap-3 text-[12px]">
             <MessageTime at={entry.at} />
             {entry.sender && <ReportThreadLink bot={bot} sender={entry.sender} title={entry.title} />}
@@ -730,6 +730,22 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       )}
     </div>
   );
+}
+
+const openNoReportFile = () => {};
+
+/**
+ * A report from another machine names that machine's files: its pictures are signed by its own thread
+ * there, and its paths never resolve against this Bot's workspace. A report from this machine keeps
+ * the conversation's scope.
+ */
+function ReportScope({ sender, children }: { sender: { threadId: string; environmentId: string | null } | null; children: React.ReactNode }) {
+  // What it keeps belongs to the conversation showing it, so deleting that takes the copies too.
+  const viewer = useContext(WorkspaceFileContext)?.threadId;
+  // Only a machine paired directly signs files: through T3's link (or none) its pictures are alt text.
+  const signs = useApp((s) => !!sender?.environmentId && s.machines?.find((machine) => machine.environmentId === sender.environmentId)?.route === "direct");
+  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: signs ? threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }) : null, ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer, signs]);
+  return scope ? <WorkspaceFileContext value={scope}>{children}</WorkspaceFileContext> : <>{children}</>;
 }
 
 /** Opens the sending thread beside this Bot; a machine the gateway can't reach hands off to T3 Code. */
@@ -978,9 +994,11 @@ const MessageContent = memo(function MessageContent({ text, isAnimating = false 
   // Bot polling replaces objects even when names have not changed. Markdown
   // parsing depends on those names, not on labels, run status or timestamps.
   const referencesKey = JSON.stringify(Object.values(bots).map((b) => ({ slug: b.slug, name: b.name })));
-  const urlTransform = useCallback(
-    (url: string) =>
-      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath))
+  // A workspace path stays as written for a link or a picture; a host path elsewhere only for a picture
+  // (`keepsLocalImageSrc`), never for a link.
+  const urlTransform = useCallback<UrlTransform>(
+    (url, key, node) =>
+      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath)) || keepsLocalImageSrc(url, key, node?.tagName)
         ? url
         : defaultUrlTransform(url),
     [workspace],
