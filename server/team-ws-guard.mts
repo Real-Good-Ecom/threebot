@@ -372,15 +372,37 @@ export function isT3HttpAllowed(method: string | undefined, t3Path: string, user
   );
 }
 
-const ROUTINE_GATE_TEST_RE = /^\/api\/bots\/[^/]+\/routines\/[^/]+\/test-gate$/;
-const BOT_ADMIN_OP_RE = /^\/api\/bots\/[^/]+\/(failover|snapshot)$/;
-const REVIEWED_ACTION_FINALIZE_RE = /^\/api\/reviewed-actions\/[^/]+\/(send|decline)$/;
+const ROOM_MEMBER_WRITE_RE = /^\/api\/rooms\/[^/]+\/(messages|stop)$/;
+const REVIEWED_ACTION_EDIT_RE = /^\/api\/reviewed-actions\/[\da-f-]{36}\/edit$/;
+
+const VIEWER_ALLOWED_API_POSTS = new Set([
+  "/api/thread-previews",
+  "/api/team/presence",
+]);
+
+const MEMBER_ALLOWED_API_POSTS = new Set([
+  ...VIEWER_ALLOWED_API_POSTS,
+  "/api/reviewed-actions",
+  "/api/thread-meta/reactions",
+  "/api/read-aloud",
+  "/api/voice/read-aloud",
+  "/api/voice/cloud/transcribe",
+  "/api/voice/custom-transcription/transcribe",
+  "/api/push/subscribe",
+  "/api/push/unsubscribe",
+  "/api/push/presence",
+  "/api/push/apns/register",
+  "/api/push/apns/unregister",
+  "/api/push/apns/presence",
+]);
 
 /**
- * Centralized Team Mode RBAC gate for authenticated gateway `/api/*` routes.
- * Complements route-level guards with fail-closed coverage across T3 extensions, MCP,
- * machines/handoffs/cluster, routine gate-test shell execution, system updates, and
- * viewer read-only enforcement.
+ * Centralized fail-closed Team Mode RBAC gate for authenticated gateway `/api/*` routes.
+ * - Admin-only sensitive GETs (Vault, Audit, Guest Shares, Provider Auth, OAuth, Profiles, External Memory) are blocked for all non-admins.
+ * - Non-admin writes (POST/PUT/PATCH/DELETE) use explicit per-role allowlists so every other gateway
+ *   mutation (bots, skills, routines/gate-test, profiles, external-memory, setup, importers, catalog,
+ *   executor, MCP, T3 extensions, machines/cluster/handoff, updates, settings, access, telemetry,
+ *   reviewed-action send/decline, secrets reveal) is automatically admin-only.
  */
 export function evaluateGatewayApiAccess(
   method: string | undefined,
@@ -396,7 +418,7 @@ export function evaluateGatewayApiAccess(
   }
   const isRead = upper === "GET" || upper === "HEAD";
 
-  // Admin-only routes (all methods).
+  // Admin-only routes (all methods, including GET/HEAD).
   if (cleanPath === "/api/vault" || cleanPath.startsWith("/api/vault/")) {
     return { action: "vault.access", reason: "Only an admin can access the Vault." };
   }
@@ -412,37 +434,34 @@ export function evaluateGatewayApiAccess(
   if (cleanPath.startsWith("/api/t3/providers/auth/")) {
     return { action: "t3.provider-auth", reason: "Only an admin can manage provider authentication." };
   }
-  if (ROUTINE_GATE_TEST_RE.test(cleanPath)) {
-    return { action: "routine.test-gate", reason: "Only an admin can run routine gate scripts." };
+  if (cleanPath === "/api/oauth" || cleanPath.startsWith("/api/oauth/")) {
+    return { action: "oauth.access", reason: "Only an admin can manage OAuth connections." };
   }
-  if (REVIEWED_ACTION_FINALIZE_RE.test(cleanPath)) {
-    return { action: "reviewed-action.decide", reason: "Only an admin can send or decline reviewed drafts." };
+  if (cleanPath === "/api/profiles" || cleanPath.startsWith("/api/profiles/")) {
+    return { action: "profiles.access", reason: "Only an admin can manage user profiles." };
   }
-
-  // Admin-only mutating route prefixes (members & viewers blocked on writes).
-  if (!isRead) {
-    if (
-      cleanPath === "/api/t3" || cleanPath.startsWith("/api/t3/") ||
-      cleanPath === "/api/mcp" || cleanPath.startsWith("/api/mcp/") ||
-      cleanPath === "/api/handoff" || cleanPath.startsWith("/api/handoff/") ||
-      cleanPath === "/api/machines" || cleanPath.startsWith("/api/machines/") ||
-      cleanPath === "/api/cluster" || cleanPath.startsWith("/api/cluster/") ||
-      cleanPath === "/api/system" || cleanPath.startsWith("/api/system/") ||
-      cleanPath === "/api/updates" || cleanPath.startsWith("/api/updates/") ||
-      cleanPath === "/api/settings" ||
-      cleanPath === "/api/access" || cleanPath.startsWith("/api/access/") ||
-      cleanPath === "/api/telemetry" || cleanPath.startsWith("/api/telemetry/") ||
-      cleanPath === "/api/voice/cloud" ||
-      BOT_ADMIN_OP_RE.test(cleanPath)
-    ) {
-      return { action: "api.admin-write", reason: "Admin approval is required for this gateway action." };
-    }
+  if (cleanPath === "/api/memory/external" || cleanPath.startsWith("/api/memory/external/")) {
+    return { action: "external-memory.access", reason: "Only an admin can manage external memory." };
   }
 
-  // Viewers are strictly read-only on all remaining gateway API routes (except read-only batch preview fetch).
-  if (user.role === "viewer" && !isRead && !(upper === "POST" && cleanPath === "/api/thread-previews")) {
+  if (isRead) return null;
+
+  // Fail-closed write allowlist for viewers.
+  if (user.role === "viewer") {
+    if (upper === "POST" && VIEWER_ALLOWED_API_POSTS.has(cleanPath)) return null;
     return { action: "api.viewer-write", reason: "Read-only viewers cannot modify Threebot resources." };
   }
 
-  return null;
+  // Fail-closed write allowlist for members (all other mutations require admin).
+  if (upper === "POST") {
+    if (
+      MEMBER_ALLOWED_API_POSTS.has(cleanPath) ||
+      ROOM_MEMBER_WRITE_RE.test(cleanPath) ||
+      REVIEWED_ACTION_EDIT_RE.test(cleanPath)
+    ) {
+      return null;
+    }
+  }
+
+  return { action: "api.admin-write", reason: "Admin approval is required for this gateway action." };
 }

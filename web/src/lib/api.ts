@@ -3,6 +3,10 @@ import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
+export type TeamRole = "admin" | "member" | "viewer";
+export type TeamUserInfo = { id: string; email: string | null; name: string; role: TeamRole; source: "owner" | "tailscale" | "cloudflare" };
+export type TeamRosterMember = { handle: string; name: string; role: TeamRole };
+export type TeamPresenceEntry = { id: string; name: string; role: TeamRole; scope: string; lastSeenAt: number };
 type ClusterPrimaryAddress = { primaryUrl?: string | null; primaryUrlAccess?: "private" | "public" | "unverified" | null };
 
 async function session(): Promise<Session> {
@@ -352,6 +356,14 @@ export const api = {
   clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
   clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
   clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
+  me: (signal?: AbortSignal) => req<{ teamMode: boolean; user: TeamUserInfo }>("/api/me", { signal, cache: "no-store" }),
+  teamRoster: (signal?: AbortSignal) => req<{ teamMode: boolean; members: TeamRosterMember[] }>("/api/team/roster", { signal, cache: "no-store" }),
+  teamPresence: (scope?: string, signal?: AbortSignal) => {
+    const query = scope ? `?scope=${encodeURIComponent(scope)}` : "";
+    return req<{ teamMode: boolean; online: TeamPresenceEntry[] }>(`/api/team/presence${query}`, { signal, cache: "no-store" });
+  },
+  sendTeamPresence: (input: { scope?: string; leave?: boolean }) =>
+    req<{ teamMode: boolean; online: TeamPresenceEntry[] }>("/api/team/presence", { method: "POST", body: JSON.stringify(input) }),
 };
 
 /** The JSON request helper `api` uses, shared with modules that own their own routes. */

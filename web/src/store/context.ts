@@ -6,6 +6,7 @@ import type { BotModelSyncEntry } from "../lib/botModel";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
 import type { PendingDraft } from "../../../shared/reviewed-actions.mts";
 import type { VaultItem } from "../lib/vault";
+import type { TeamRosterMember, TeamUserInfo } from "../lib/api";
 import type {
   Bot, DetailsTab, Machine, ModelSelection, ProjectShell, Provider, ProviderModelPreferences,
   Run, RuntimeFeatures, RuntimeRequest, ScheduledTask, Settings, SnoozePreset, Subagent,
@@ -73,6 +74,9 @@ export type State = {
   olderSettledCursor: { settledAt: string; threadId?: string } | null;
   archivedThreads: Record<string, ThreadShell>;
   auth: "unknown" | "loading" | "access" | "password" | "error" | "ready";
+  teamMode: boolean;
+  teamUser: TeamUserInfo | null;
+  teamRoster: TeamRosterMember[];
   connection: "connecting" | "open" | "closed";
   /** This page opened from what the device kept, or lost a socket it had: what is on screen is the last copy. */
   offline: boolean;
@@ -176,6 +180,9 @@ export const useApp = create<State>(() => ({
   olderSettledCursor: null,
   archivedThreads: {},
   auth: "unknown",
+  teamMode: false,
+  teamUser: null,
+  teamRoster: [],
   connection: "closed",
   offline: false,
   roomStale: false,

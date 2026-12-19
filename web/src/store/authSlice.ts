@@ -71,6 +71,23 @@ function leaveLoginRoute() {
   history.replaceState(null, "", target.origin === location.origin ? target.pathname + target.search : location.pathname.replace(/login\/?$/, ""));
 }
 
+async function loadTeamIdentity() {
+  const me = await api.me().catch(() => null);
+  if (!me) {
+    // Preserve single-owner Vault loading on older gateways or transient /api/me failures.
+    void loadVault();
+    return;
+  }
+  set({ teamMode: me.teamMode === true, teamUser: me.user ?? null });
+  if (me.teamMode) {
+    const roster = await api.teamRoster().catch(() => null);
+    if (roster?.members) set({ teamRoster: roster.members });
+  }
+  if (!me.teamMode || me.user?.role === "admin") {
+    void loadVault();
+  }
+}
+
 async function initialize() {
   set({ auth: "loading" });
   try {
@@ -92,7 +109,7 @@ async function initialize() {
     void loadRooms().catch(() => {});
     startRuntime();
     if (!needsT3Setup) t3.connect();
-    void loadVault();
+    void loadTeamIdentity();
     if (!needsT3Setup) void loadMachines();
     void refreshRoutineAlerts();
     booted = true;
@@ -123,7 +140,7 @@ async function confirmLaunch() {
     openRoute(Object.values(get().bots), Object.values(get().historicalBots), { search: launchSearch ?? location.search });
     launchSearch = null;
     void loadRooms().catch(() => {});
-    void loadVault();
+    void loadTeamIdentity();
     void loadMachines();
     void refreshRoutineAlerts();
   } catch {

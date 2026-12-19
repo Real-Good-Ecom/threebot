@@ -19,6 +19,12 @@ export function watchRoutineHandoffs(listener: () => void) {
   handoffListeners.add(listener);
   return () => { handoffListeners.delete(listener); };
 }
+/** Team Mode presence changed (a teammate joined/switched Room or left). */
+const presenceListeners = new Set<() => void>();
+export function watchPresence(listener: () => void) {
+  presenceListeners.add(listener);
+  return () => { presenceListeners.delete(listener); };
+}
 /** Tell every open handoff view to read again (also used by tests). */
 export function notifyRoutineHandoffs() {
   for (const listener of handoffListeners) listener();
@@ -82,6 +88,7 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
       if (scope?.threadId && scope.environmentId) for (const listener of draftListeners) listener(scope);
     });
     es.addEventListener("routine-handoffs", () => notifyRoutineHandoffs());
+    es.addEventListener("presence", () => { for (const listener of presenceListeners) listener(); });
     es.addEventListener("failover", (event) => {
       let scope: FailoverScope = {};
       try { scope = JSON.parse((event as MessageEvent).data ?? "{}"); } catch { return; }

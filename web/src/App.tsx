@@ -6,6 +6,7 @@ import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
 import { T3HealthBanner } from "./components/T3HealthBanner";
 import { StaleUpdateBanner } from "./components/StaleUpdateBanner";
+import { TeamRoleBanner } from "./components/TeamRoleBanner";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
@@ -303,6 +304,7 @@ function Shell() {
     <div className="flex h-full flex-col bg-app">
       <T3HealthBanner suppressed={wizardOpen || showSetup} />
       <StaleUpdateBanner suppressed={wizardOpen} />
+      <TeamRoleBanner />
       <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
       <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>

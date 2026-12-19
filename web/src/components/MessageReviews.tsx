@@ -274,7 +274,7 @@ function CardList({ values, open, dismiss }: { values: ReviewedAction[]; open: (
     const content = <>
       <Icon aria-hidden="true" size={16} className="shrink-0" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{status(t, action)} · <bdi>{draftRecipient(action.content)}</bdi>{handoff(action)}</span>
+        <span className="block truncate">{status(t, action)} · <bdi>{draftRecipient(action.content)}</bdi>{action.decidedBy ? ` · ${action.decidedBy.name}` : ""}{handoff(action)}</span>
         {pending && <span className="block truncate text-muted">{action.content.kind === "email" ? action.content.subject : action.content.text}</span>}
       </span>
       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />

@@ -30,6 +30,11 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
 }) {
   const t = useT();
   const bots = useApp(s => s.bots);
+  const teamMode = useApp(s => s.teamMode);
+  const teamUser = useApp(s => s.teamUser);
+  const isViewer = teamMode && teamUser?.role === "viewer";
+  const canApprove = !teamMode || teamUser?.role === "admin";
+  const effectiveReadOnly = readOnly || isViewer;
   const draft = editor.draft;
   const content = draft?.content;
   const [kind, kindSet] = useState<DraftContent["kind"]>(content?.kind ?? "bot");
@@ -57,11 +62,15 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
   const changedSender = !!draft && sender !== draft.sender;
   const save = parseDraft(kind === "bot" ? { kind, to: selected, text } :
     kind === "email" ? { kind, to: mail, cc, subject, text } : { kind, to: number.trim(), text });
-  const editable = !readOnly && !outdated && (!draft || canEditAction(draft));
-  const retryable = !readOnly && !outdated && !!draft && canRetryAction(draft) && !targetGone;
+  const editable = !effectiveReadOnly && !outdated && (!draft || canEditAction(draft));
+  const retryable = !effectiveReadOnly && canApprove && !outdated && !!draft && canRetryAction(draft) && !targetGone;
   const close = () => { if (!busy.current) open(null); };
   const submit = async (command: "save" | "send" | "decline") => {
     if (busy.current || !(editable || (retryable && command === "send"))) return;
+    if ((command === "send" || command === "decline") && !canApprove) {
+      showError("Only an admin can send or decline this draft.");
+      return;
+    }
     if (command === "save" && !save) { showError(t("draft.check")); return; }
     busy.current = true;
     setPending(true);
@@ -116,15 +125,25 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
         </dl>
         <div dir="auto" className="max-h-[42dvh] overflow-y-auto rounded-xl bg-card p-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{content.text}</div>
         <p className="text-xs text-muted">{new Date(draft.updatedAt).toLocaleString()}</p>
+        {draft.decidedBy && (
+          <p className="text-xs text-muted" data-testid="draft-decided-by">
+            {draft.state === "declined" ? "Declined" : "Approved"} by <bdi>{draft.decidedBy.name}</bdi> ({draft.decidedBy.role})
+          </p>
+        )}
         {draft.receiptId && <p className="select-text break-all text-xs text-muted">{draft.receiptId}</p>}
         {draft.state === "unknown" && (!canRetryAction(draft) || targetGone) && <p role="alert">{t("draft.verify")}</p>}
         {draft.state === "failed" && <p role="alert">{t("draft.retry")}</p>}
         {draft.state === "sent" && content.kind === "bot" && !targetGone &&
           <Pill variant="soft" onClick={() => { close(); select(content.to.slug); }}>{t("draft.openBot")}</Pill>}
         {!draft.sender && <p className="text-muted">{t("draft.finish")}</p>}
-        {draft.state === "external" && content.kind !== "bot" && !readOnly &&
+        {draft.state === "external" && content.kind !== "bot" && !effectiveReadOnly &&
           <a className="block rounded-full bg-accent px-4 py-3 text-center font-medium text-white" href={composerLink(content, /iPad|iPhone|iPod/.test(navigator.userAgent))}>{content.kind === "email" ? t("draft.openMail") : t("draft.openMessages")}</a>}
       </>}
+      {!editing && editable && !canApprove && (
+        <p className="text-xs text-muted" data-testid="draft-admin-required">
+          Admin approval is required to send or decline this draft. You can still edit the draft text.
+        </p>
+      )}
       {(outdated || (!editing && editable && (targetGone || changedSender))) && <p role="alert">{t("draft.changed")}</p>}
       {error && !outdated && <p role="alert">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -134,10 +153,10 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
             <Pill variant="ghost" disabled={pending} onClick={close}>{t("common.cancel")}</Pill>
             <Pill disabled={pending} onClick={() => void submit("save")}>{t("draft.save")}</Pill>
           </> : <>
-            <Pill variant="ghost" disabled={pending} className="mr-auto" onClick={() => void submit("decline")}>{t("draft.decline")}</Pill>
+            <Pill variant="ghost" disabled={pending || !canApprove} title={!canApprove ? "Admin approval required" : undefined} className="mr-auto" onClick={() => void submit("decline")}>{t("draft.decline")}</Pill>
             <Pill variant="soft" disabled={pending} onClick={() => edit(true)}>{t("common.edit")}</Pill>
             {draft?.state === "draft" && !targetGone && !changedSender &&
-              <Pill disabled={pending} onClick={() => void submit("send")}>{draft.sender ? t("common.send") : t("draft.prepare")}</Pill>}
+              <Pill disabled={pending || !canApprove} title={!canApprove ? "Admin approval required" : undefined} onClick={() => void submit("send")}>{draft.sender ? t("common.send") : t("draft.prepare")}</Pill>}
           </>)}
       </div>
     </div>
