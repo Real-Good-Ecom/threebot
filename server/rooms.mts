@@ -106,6 +106,11 @@ export type RoomTurnSender = {
   name: string;
   role: "admin" | "member" | "viewer";
 };
+export type RoomHumanMention = {
+  handle: string;
+  name: string;
+  role: "admin" | "member" | "viewer";
+};
 export type RoomTurn = {
   id: string;
   at: string;
@@ -116,6 +121,8 @@ export type RoomTurn = {
   runs: RoomRun[];
   /** Human sender attribution when Team Mode (or multi-user identity) is active. */
   sender?: RoomTurnSender;
+  /** Human teammates `@mentioned` in this turn when Team Mode is active. */
+  humanMentions?: RoomHumanMention[];
   /** The files sent with this message; `id` is the pending upload until a member claims its copy. */
   attachments?: RoomAttachment[];
 };

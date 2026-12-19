@@ -108,6 +108,7 @@ import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
 import { canSend } from "./team-auth.mts";
+import { createTeamPresence, createTeamRoutes } from "./team-presence.mts";
 import { evaluateGatewayApiAccess, isT3HttpAllowed } from "./team-ws-guard.mts";
 import { findT3, readT3CliVersion } from "./t3-setup.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
@@ -716,8 +717,19 @@ const gatewayRooms = createGatewayRooms({
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
   freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
   sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText,
-  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
+  teamMode: auth.teamMode, teamConfig: auth.teamConfig, resolveUser: resolveRequestUser,
   send, readBody, requireJson, checkOrigin,
+});
+const teamPresence = createTeamPresence();
+const teamRoutes = createTeamRoutes({
+  teamMode: auth.teamMode,
+  teamConfig: auth.teamConfig,
+  presence: teamPresence,
+  resolveUser: resolveRequestUser,
+  send,
+  readBody,
+  requireJson,
+  onPresenceChange: () => events.emit("presence"),
 });
 const vaultRoutes = createVaultRoutes({
   vault, send, readBody, requireJson,
@@ -924,7 +936,7 @@ const setupRoutes = createSetupRoutes({
 
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
-  machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
+  teamRoutes.handle, machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
   reviewRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,

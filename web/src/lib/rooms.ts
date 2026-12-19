@@ -36,6 +36,8 @@ export type RoomRun = {
 };
 /** A file the user sent with a room message: the room keeps this much, T3 keeps the bytes. */
 export type RoomAttachment = { type: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number };
+export type RoomTurnSender = { id: string; name: string; role: "admin" | "member" | "viewer" };
+export type RoomHumanMention = { handle: string; name: string; role: "admin" | "member" | "viewer" };
 export type RoomTurn = {
   id: string;
   at: string;
@@ -44,6 +46,8 @@ export type RoomTurn = {
   replyTo: string | null;
   status: RoomTurnStatus;
   runs: RoomRun[];
+  sender?: RoomTurnSender;
+  humanMentions?: RoomHumanMention[];
   attachments?: RoomAttachment[];
 };
 

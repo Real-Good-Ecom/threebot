@@ -187,9 +187,28 @@ test("isT3HttpAllowed enforces strict GET/HEAD and POST allowlists for non-admin
   assert.equal(isT3HttpAllowed("GET", "/api/credential", viewer, false), true);
 });
 
-test("evaluateGatewayApiAccess blocks admin-only gateway APIs (including gate-test RCE, T3 extensions, MCP, machines, guest-shares) and enforces viewer read-only", () => {
+test("evaluateGatewayApiAccess enforces fail-closed write allowlists and sensitive GET denials across all gateway routes", () => {
   const adminOnlyRequests: Array<[string, string]> = [
     ["POST", "/api/bots/chief/routines/r1/test-gate"],
+    ["POST", "/api/bots"],
+    ["PUT", "/api/bots/chief"],
+    ["DELETE", "/api/bots/chief"],
+    ["PUT", "/api/main-bot"],
+    ["GET", "/api/profiles"],
+    ["POST", "/api/profiles"],
+    ["GET", "/api/memory/external"],
+    ["GET", "/api/memory/external/tools"],
+    ["PUT", "/api/memory/external"],
+    ["POST", "/api/bot-skills/install"],
+    ["POST", "/api/setup/connect"],
+    ["POST", "/api/import/workspace"],
+    ["POST", "/api/catalog/install"],
+    ["POST", "/api/executor/start"],
+    ["GET", "/api/oauth/pkce/callback"],
+    ["POST", "/api/oauth/pkce/start"],
+    ["POST", "/api/projects"],
+    ["POST", "/api/themes"],
+    ["POST", "/api/push/test"],
     ["POST", "/api/t3/providers/install"],
     ["POST", "/api/t3/providers/auth/start"],
     ["GET", "/api/t3/providers/auth/s1/events"],
@@ -228,15 +247,25 @@ test("evaluateGatewayApiAccess blocks admin-only gateway APIs (including gate-te
 
   // Member allowed normal collaborative actions.
   assert.equal(evaluateGatewayApiAccess("POST", "/api/rooms/room-1/messages", member, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/rooms/room-1/stop", member, true), null);
   assert.equal(evaluateGatewayApiAccess("POST", "/api/reviewed-actions", member, true), null);
   assert.equal(evaluateGatewayApiAccess("POST", "/api/reviewed-actions/11111111-1111-1111-1111-111111111111/edit", member, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/thread-meta/reactions", member, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/team/presence", member, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/push/subscribe", member, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/voice/cloud/transcribe", member, true), null);
   assert.equal(evaluateGatewayApiAccess("GET", "/api/t3/features", member, true), null);
 
-  // Viewer blocked on all non-GET writes except POST /api/thread-previews.
+  // Viewer blocked on all non-GET writes except read-only thread-previews and presence heartbeat (paid TTS denied).
   assert.equal(evaluateGatewayApiAccess("POST", "/api/thread-previews", viewer, true), null);
+  assert.equal(evaluateGatewayApiAccess("POST", "/api/team/presence", viewer, true), null);
+  assert.ok(evaluateGatewayApiAccess("POST", "/api/read-aloud", viewer, true) !== null);
+  assert.ok(evaluateGatewayApiAccess("POST", "/api/voice/read-aloud", viewer, true) !== null);
   assert.ok(evaluateGatewayApiAccess("POST", "/api/rooms/room-1/messages", viewer, true) !== null);
+  assert.ok(evaluateGatewayApiAccess("POST", "/api/rooms/room-1/stop", viewer, true) !== null);
   assert.ok(evaluateGatewayApiAccess("POST", "/api/reviewed-actions", viewer, true) !== null);
   assert.ok(evaluateGatewayApiAccess("POST", "/api/thread-meta/reactions", viewer, true) !== null);
+  assert.ok(evaluateGatewayApiAccess("POST", "/api/push/subscribe", viewer, true) !== null);
 });
 
 test("evaluateT3WsFrameLive blocks member message.dispatch and thread.fork on auto/full-access/unknown threads and allows approval-required threads", async () => {

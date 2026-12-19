@@ -5,9 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { addressedMembers, chainReply, clip, failureTextForRun, formatRoomLine, isPass, recordedRoomReply, ROOM_RUN_OVER, type ChainRun, type ChainTask, type ReplyItem, type RoomLine } from "./room-lines.mts";
 import { launchRoomThread, type LaunchDefaults, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
-import { validateAttachments, type Room, type RoomAttachment, type RoomMember, type RoomRun, type RoomTurn, type RoomTurnSender, type RoomsStore } from "./rooms.mts";
+import { validateAttachments, type Room, type RoomAttachment, type RoomHumanMention, type RoomMember, type RoomRun, type RoomTurn, type RoomTurnSender, type RoomsStore } from "./rooms.mts";
 
-export type RoomMessage = { text: string; mentions?: string[]; replyTo?: string | null; attachments?: RoomAttachment[]; sender?: RoomTurnSender };
+export type RoomMessage = { text: string; mentions?: string[]; replyTo?: string | null; attachments?: RoomAttachment[]; sender?: RoomTurnSender; humanMentions?: RoomHumanMention[] };
 
 /** `speaker`: the Bot that is waiting or spoke last; its avatar is the notification's (a room has none of its own). */
 export type RoomNotification = { title: string; body: string; url: string; room: string; kind: "waiting" | "finished"; speaker?: string };
@@ -545,6 +545,7 @@ export function createRoomEngine({ rooms, rpc, bots, defaults, notify, maskText,
         status: "queued",
         runs: [],
         ...(clean.sender ? { sender: clean.sender } : {}),
+        ...(clean.humanMentions?.length ? { humanMentions: clean.humanMentions } : {}),
         ...(files.length > 0 ? { attachments: files } : {}),
       };
       // Reserve before the first write: two sends in the same tick must not both start a turn.

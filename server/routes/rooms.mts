@@ -8,7 +8,7 @@ import { createRoomEngine } from "../room-turn.mts";
 import { createRoomRoutes } from "../rooms-routes.mts";
 import type { LaunchDefaults } from "../rooms-threads.mts";
 import type { RoomsStore } from "../rooms.mts";
-import type { TeamUser } from "../team-auth.mts";
+import type { TeamConfig, TeamUser } from "../team-auth.mts";
 import type { SendFn } from "./router.mts";
 
 /** Native Bots can always join Rooms; adopted project Bots opt in via `allowInRooms: true`. */
@@ -27,6 +27,7 @@ export function createGatewayRooms({
   sendPush,
   maskText,
   teamMode = false,
+  teamConfig,
   resolveUser,
   send,
   readBody,
@@ -44,6 +45,7 @@ export function createGatewayRooms({
   sendPush: (payload: PushPayload) => Promise<unknown>;
   maskText?: (text: string) => string;
   teamMode?: boolean;
+  teamConfig?: TeamConfig;
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null> | TeamUser | null;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
@@ -103,6 +105,7 @@ export function createGatewayRooms({
     freshContext,
     maskText,
     teamMode,
+    teamConfig,
     resolveUser,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,

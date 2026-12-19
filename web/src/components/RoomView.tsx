@@ -20,7 +20,9 @@ import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
+import { api, type TeamPresenceEntry } from "../lib/api";
 import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { watchPresence } from "../store/events";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -94,6 +96,9 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const teamMode = useApp((s) => s.teamMode);
+  const teamUser = useApp((s) => s.teamUser);
+  const [onlineHumans, setOnlineHumans] = useState<TeamPresenceEntry[]>([]);
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -104,6 +109,34 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   useEffect(() => {
     ensureRoom(roomId);
   }, [roomId]);
+
+  useEffect(() => {
+    if (!teamMode || offline) {
+      setOnlineHumans([]);
+      return;
+    }
+    const scope = `room:${roomId}`;
+    let active = true;
+    const sync = () => {
+      void api.teamPresence(scope).then((res) => {
+        if (active && Array.isArray(res?.online)) setOnlineHumans(res.online);
+      }).catch(() => {});
+    };
+    const beat = () => {
+      void api.sendTeamPresence({ scope }).then((res) => {
+        if (active && Array.isArray(res?.online)) setOnlineHumans(res.online);
+      }).catch(() => {});
+    };
+    beat();
+    const timer = setInterval(beat, 20_000);
+    const stopWatch = watchPresence(sync);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      stopWatch();
+      void api.sendTeamPresence({ leave: true }).catch(() => {});
+    };
+  }, [roomId, teamMode, offline]);
 
   // The poll belongs to the open view; unmounting the room must not leave an interval behind.
   useEffect(() => () => {
@@ -293,6 +326,23 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
+        {teamMode && onlineHumans.length > 0 && (
+          <div
+            data-testid="room-human-presence"
+            className="pointer-events-auto absolute right-3 hidden items-center gap-1.5 sm:flex"
+            title={onlineHumans.map((person) => `${person.name} (${person.role})`).join(", ")}
+          >
+            {onlineHumans.slice(0, 4).map((person) => (
+              <span key={person.id} className="inline-flex items-center gap-1 rounded-full border border-line bg-card/90 px-2 py-0.5 text-[11px] text-muted backdrop-blur">
+                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                <span className="max-w-[90px] truncate text-fg">{person.name}</span>
+              </span>
+            ))}
+            {onlineHumans.length > 4 && (
+              <span className="rounded-full border border-line bg-card/90 px-1.5 py-0.5 text-[11px] text-muted">+{onlineHumans.length - 4}</span>
+            )}
+          </div>
+        )}
       </header>
 
       <div
@@ -323,10 +373,25 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
           {timeline.map((row, index) => <Fragment key={row.id}>{startsDay(row.at, timeline[index - 1]?.at) && <DateSep at={row.at} />}{row.kind === "user" ? (
             <div className="fade-up mt-3 flex flex-col items-end">
+              {row.turn.sender && (
+                <div data-testid="room-turn-sender" className="mb-0.5 flex items-center gap-1.5 px-1 text-[11px] text-muted">
+                  <span className="font-medium text-fg">{row.turn.sender.name}</span>
+                  <span className="rounded-full border border-line bg-card px-1.5 py-px text-[10px] capitalize">{row.turn.sender.role}</span>
+                </div>
+              )}
               {!!row.turn.attachments?.length && <ChatAttachmentList attachments={row.turn.attachments} align="end" owner={`room:${roomId}`} />}
               {row.turn.text.trim() !== "" && (
                 <div data-message-body="plain" className="bubble rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}>
                   <UserMessageText text={row.turn.text} muted />
+                </div>
+              )}
+              {!!row.turn.humanMentions?.length && (
+                <div data-testid="room-human-mentions" className="mt-1 flex flex-wrap justify-end gap-1 px-1">
+                  {row.turn.humanMentions.map((person) => (
+                    <span key={person.handle} className="inline-flex items-center rounded-full border border-line bg-card px-2 py-0.5 text-[10.5px] text-muted">
+                      @{person.name}
+                    </span>
+                  ))}
                 </div>
               )}
               <MessageTime at={row.turn.at} align="end" className="mt-0.5 px-1" />
@@ -438,17 +503,23 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
         </button>
       )}
       {actionError && <p role="alert" className="shrink-0 px-5 pb-1 text-[12.5px] text-danger">{actionError}</p>}
-      <RoomComposer
-        key={room.id}
-        roomId={room.id}
-        members={room.members}
-        mentionPolicy={room.settings.mentionPolicy}
-        lead={room.settings.lead}
-        defaultResponder={room.settings.defaultResponder}
-        running={running}
-        stopping={stopping}
-        onStop={() => void halt()}
-      />
+      {teamMode && teamUser?.role === "viewer" ? (
+        <div data-testid="room-viewer-readonly" className="shrink-0 border-t border-line bg-card/60 px-5 py-3 text-center text-[12.5px] text-muted">
+          Read-only viewer — you can follow this Room, but sending messages is disabled.
+        </div>
+      ) : (
+        <RoomComposer
+          key={room.id}
+          roomId={room.id}
+          members={room.members}
+          mentionPolicy={room.settings.mentionPolicy}
+          lead={room.settings.lead}
+          defaultResponder={room.settings.defaultResponder}
+          running={running}
+          stopping={stopping}
+          onStop={() => void halt()}
+        />
+      )}
       {membersOpen && <RoomMembers room={room} onClose={() => setMembersOpen(false)} />}
     </section>
   );
@@ -466,6 +537,11 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 }) {
   const t = useT();
   const offline = useApp((s) => s.offline);
+  const teamMode = useApp((s) => s.teamMode);
+  const teamUser = useApp((s) => s.teamUser);
+  const teamRoster = useApp((s) => s.teamRoster);
+  const isAdmin = !teamMode || teamUser?.role === "admin";
+  const hasPrivilegedBot = teamMode && !isAdmin && members.some((m) => m.runtimeMode !== "approval-required");
   // A saved room's members may have changed: nothing is sent until the room itself is live.
   const savedCopy = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   const mobile = useMobileChat();
@@ -490,8 +566,9 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   const candidates = useMemo<MentionBot[]>(() => [
     ...members.map((member) => ({ slug: member.slug, name: member.name, label: member.label, shape: member.shape, color: member.color, avatarImage: member.avatarImage, avatarPetdex: member.avatarPetdex })),
+    ...(teamMode ? teamRoster.map((person) => ({ slug: person.handle, name: person.name, label: `Teammate · ${person.role}` })) : []),
     { slug: "all", name: "all", label: t("rooms.mentionAllDesc") },
-  ], [members, t]);
+  ], [members, teamMode, teamRoster, t]);
 
   const suggestions = useMemo(() => (mention ? mentionSuggestions(mention.query, candidates) : []), [mention, candidates]);
 
@@ -708,13 +785,16 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
           {offline && (
             <p className="px-3 pt-1.5 text-[11.5px] text-muted">{t("chat.composer.offlineDraftNotice")}</p>
           )}
+          {hasPrivilegedBot && (
+            <p className="px-3 pt-1.5 text-[11.5px] text-muted">This Room includes Bots above approval-required mode — only an admin can send messages here.</p>
+          )}
           <div className="composer-controls flex items-end gap-1.5 p-1.5">
             <ComposerActions
               mobile={mobile}
               onFiles={attachments.addFiles}
               triggerRef={plus}
               resetKey={roomId}
-              actions={[{ key: "start-over", label: t("rooms.composer.startOver"), icon: RefreshCw, onSelect: () => setConfirmReset(true) }]}
+              actions={isAdmin ? [{ key: "start-over", label: t("rooms.composer.startOver"), icon: RefreshCw, onSelect: () => setConfirmReset(true) }] : []}
             />
             <textarea
               ref={ta}

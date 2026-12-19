@@ -13,7 +13,8 @@ import {
 } from "./rooms.mts";
 import { launchRoomThread, resolveMemberLaunch, type LaunchDefaults, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
 import { t3CauseHas } from "./t3-transient.mts";
-import { canApprove, canSend, toTurnSender, type TeamUser } from "./team-auth.mts";
+import { canApprove, canSend, toTurnSender, type TeamConfig, type TeamUser } from "./team-auth.mts";
+import { parseHumanMentions, teamRosterFromConfig } from "./team-presence.mts";
 import { isMemberSafeRuntimeMode } from "./team-ws-guard.mts";
 import type { RoomEngine, RoomMessage } from "./room-turn.mts";
 
@@ -43,7 +44,7 @@ export type MemberView = RoomBotView & {
 };
 export type RoomView = Omit<Room, "members" | "formerMembers"> & { members: MemberView[]; formerMembers: MemberView[] };
 
-export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, teamMode = false, resolveUser, send, readBody, requireJson, checkOrigin, log = () => {} }: {
+export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, teamMode = false, teamConfig, resolveUser, send, readBody, requireJson, checkOrigin, log = () => {} }: {
   rooms: RoomsStore;
   engine: RoomEngine;
   /** The same T3 client the engine uses. `dispatch` deletes a room's threads. */
@@ -61,6 +62,8 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
   maskText?: (text: string) => string;
   /** Whether Team Mode is enabled (records human sender attribution on every room turn). */
   teamMode?: boolean;
+  /** Optional Team Mode config used to parse `@human` mentions against the configured team roster. */
+  teamConfig?: TeamConfig;
   /** Optional verified caller identity resolver used for Team Mode RBAC and turn sender attribution. */
   resolveUser?: (req: Req) => Promise<TeamUser | null> | TeamUser | null;
   send: (res: Res, status: number, body: unknown, headers?: Record<string, string>) => void;
@@ -260,10 +263,22 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
           return send(res, 405, { error: "method not allowed" }), true;
         }
 
+        const teamRoster = teamMode && teamConfig ? teamRosterFromConfig(teamConfig) : [];
+        const isSafeRoomForMember = async (target: Room): Promise<boolean> => {
+          if (target.members.length === 0) return false;
+          for (const member of target.members) {
+            if (!isMemberSafeRuntimeMode(member.runtimeMode) || !member.threadId) return false;
+            const projection = await rpc.call("orchestration.getThreadProjection", { threadId: member.threadId })
+              .catch(() => null) as { thread?: { runtimeMode?: unknown } | null } | null;
+            const liveMode = typeof projection?.thread?.runtimeMode === "string" ? projection.thread.runtimeMode : null;
+            if (!isMemberSafeRuntimeMode(liveMode)) return false;
+          }
+          return true;
+        };
+
         if (action === "messages" && method === "POST") {
           if (teamMode && caller && !canApprove(caller)) {
-            const unsafeMember = room.members.find((m) => !isMemberSafeRuntimeMode(m.runtimeMode));
-            if (unsafeMember) {
+            if (!(await isSafeRoomForMember(room))) {
               return send(res, 403, { error: "Only an admin can message a Room with Bots running above approval-required mode." }, { "cache-control": "no-store" }), true;
             }
           }
@@ -273,12 +288,31 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
           if (!text.trim() && !attachments.length && !body.mentions?.length) return send(res, 400, { error: "a message needs text or a file" }), true;
           if (text.length > MAX_MESSAGE) return send(res, 400, { error: `the message is longer than ${MAX_MESSAGE} characters` }), true;
           const sender = caller && (teamMode || caller.source !== "owner") ? toTurnSender(caller) : undefined;
-          const result = await engine.send(id, { text, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, replyTo: body.replyTo ?? null, attachments, ...(sender ? { sender } : {}) });
+          const botTokens = new Set<string>(["all", "everyone"]);
+          for (const member of room.members) {
+            botTokens.add(member.slug.toLowerCase());
+            const botName = roster.get(member.slug)?.name ?? member.name;
+            if (botName) botTokens.add(botName.trim().toLowerCase());
+          }
+          const humanMentions = teamRoster.length > 0 ? parseHumanMentions(text, teamRoster, botTokens) : [];
+          const result = await engine.send(id, {
+            text,
+            mentions: Array.isArray(body.mentions) ? body.mentions : undefined,
+            replyTo: body.replyTo ?? null,
+            attachments,
+            ...(sender ? { sender } : {}),
+            ...(humanMentions.length > 0 ? { humanMentions } : {}),
+          });
           const payload = maskText ? { ...result, turn: { ...result.turn, text: safeText(result.turn.text) } } : result;
           return send(res, 202, payload, { "cache-control": "no-store" }), true;
         }
 
         if (action === "stop" && method === "POST") {
+          if (teamMode && caller && !canApprove(caller)) {
+            if (!(await isSafeRoomForMember(room))) {
+              return send(res, 403, { error: "Only an admin can stop a Room with Bots running above approval-required mode." }, { "cache-control": "no-store" }), true;
+            }
+          }
           const stopped = await engine.stop(id);
           return send(res, 200, { ok: stopped }), true;
         }

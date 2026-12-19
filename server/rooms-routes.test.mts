@@ -7,7 +7,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createRooms } from "./rooms.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import type { RoomEngine } from "./room-turn.mts";
-import type { TeamUser } from "./team-auth.mts";
+import { parseTeamConfig, type TeamUser } from "./team-auth.mts";
 
 type FakeResponse = { status: number; body: unknown; headers: Record<string, string> };
 type FakeRequest = { method: string; headers: IncomingHttpHeaders; body: unknown };
@@ -49,9 +49,10 @@ const engine = {
   recover: async () => [],
 } as unknown as RoomEngine;
 
-async function setup({ freshContext, teamMode, resolveUser }: {
+async function setup({ freshContext, teamMode, teamConfig, resolveUser }: {
   freshContext?: () => Promise<boolean>;
   teamMode?: boolean;
+  teamConfig?: ReturnType<typeof parseTeamConfig>;
   resolveUser?: (req: FakeRequest) => Promise<TeamUser | null> | TeamUser | null;
 } = {}) {
   launched.length = 0;
@@ -65,6 +66,7 @@ async function setup({ freshContext, teamMode, resolveUser }: {
     launch: async () => ({ runtimeMode: "auto" }),
     ...(freshContext ? { freshContext } : {}),
     ...(teamMode !== undefined ? { teamMode } : {}),
+    ...(teamConfig ? { teamConfig } : {}),
     ...(resolveUser ? { resolveUser } : {}),
     send,
     readBody: async (req: FakeRequest) => req.body,
@@ -74,7 +76,7 @@ async function setup({ freshContext, teamMode, resolveUser }: {
     checkOrigin: (req: FakeRequest) => req.headers.origin === "https://bot.example",
     log: () => {},
   });
-  return { rooms, routes, done: () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 }) };
+  return { rooms, routes, rpc, done: () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 }) };
 }
 
 const url = (p: string) => new URL(`http://bot.example${p}`);
@@ -347,7 +349,7 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.deepEqual(repaired.turns, []);
 });
 
-test("Team Mode enforces admin room management, safe approval-required member messaging, and viewer read-only", async () => {
+test("Team Mode enforces admin room management, live approval-required member messaging/stop, @human mentions, and viewer read-only", async () => {
   let activeUser: TeamUser = {
     id: "tailscale:sam@example.com",
     email: "sam@example.com",
@@ -355,8 +357,14 @@ test("Team Mode enforces admin room management, safe approval-required member me
     role: "admin",
     source: "tailscale",
   };
-  const { routes, rooms, done } = await setup({
+  const teamConfig = parseTeamConfig({
+    TEAM_ADMINS: "sam@example.com",
+    TEAM_MEMBERS: "alice@example.com",
+    TEAM_VIEWERS: "bob@example.com",
+  });
+  const { routes, rooms, rpc, done } = await setup({
     teamMode: true,
+    teamConfig,
     resolveUser: () => activeUser,
   });
   try {
@@ -365,7 +373,7 @@ test("Team Mode enforces admin room management, safe approval-required member me
     assert.equal(createdAuto.res.status, 201);
     const autoId = (createdAuto.res.body as any).room.id as string;
 
-    // Member cannot create, edit, reset, or delete Rooms, and cannot message a Room whose Bots run above approval-required.
+    // Member cannot create, edit, reset, or delete Rooms, and cannot message or stop a Room whose Bots run above approval-required.
     activeUser = {
       id: "tailscale:alice@example.com",
       email: "alice@example.com",
@@ -380,17 +388,37 @@ test("Team Mode enforces admin room management, safe approval-required member me
     const blockedAutoMsg = await call(routes, request({ method: "POST", body: { text: "run shell" } }), `/api/rooms/${autoId}/messages`);
     assert.equal(blockedAutoMsg.res.status, 403);
     assert.match(String((blockedAutoMsg.res.body as any).error), /approval-required/);
+    assert.equal((await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/stop`)).res.status, 403);
 
-    // When all Room Bots run in approval-required mode, member messaging succeeds with human sender attribution.
+    // Stored runtimeMode=approval-required is STILL blocked if live T3 thread mode drifted to full-access.
     await rooms.setMember(autoId, "alpha", { runtimeMode: "approval-required" });
     await rooms.setMember(autoId, "beta", { runtimeMode: "approval-required" });
-    const sent = await call(routes, request({ method: "POST", body: { text: "Ship M2a" } }), `/api/rooms/${autoId}/messages`);
-    assert.equal(sent.res.status, 202);
-    assert.deepEqual(sentToEngine.at(-1).sender, {
-      id: "tailscale:alice@example.com",
-      name: "Alice",
-      role: "member",
-    });
+    let liveMode = "full-access";
+    const originalCall = rpc.call;
+    try {
+      rpc.call = async (tag, payload) => {
+        if (tag === "orchestration.getThreadProjection") return { thread: { runtimeMode: liveMode } };
+        return originalCall(tag, payload);
+      };
+      assert.equal((await call(routes, request({ method: "POST", body: { text: "drift check" } }), `/api/rooms/${autoId}/messages`)).res.status, 403);
+      assert.equal((await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/stop`)).res.status, 403);
+
+      // When both stored AND live Room Bot threads run in approval-required mode, member messaging + stop succeed with sender & @human mentions.
+      liveMode = "approval-required";
+      const sent = await call(routes, request({ method: "POST", body: { text: "Hey @sam and @alpha, ship M2b" } }), `/api/rooms/${autoId}/messages`);
+      assert.equal(sent.res.status, 202);
+      assert.deepEqual(sentToEngine.at(-1).sender, {
+        id: "tailscale:alice@example.com",
+        name: "Alice",
+        role: "member",
+      });
+      assert.deepEqual(sentToEngine.at(-1).humanMentions, [
+        { handle: "sam", name: "Sam", role: "admin" },
+      ]);
+      assert.equal((await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/stop`)).res.status, 200);
+    } finally {
+      rpc.call = originalCall;
+    }
 
     activeUser = {
       id: "tailscale:bob@example.com",
