@@ -235,6 +235,8 @@ export async function createGatewayAuth({
       if (accessToken && (await verifyAccess(accessToken))) return true;
     }
     if (await passwordRequired()) return validSession(jar[COOKIE]);
+    // Team Mode never falls back to open unauthenticated access on a non-tailnet port.
+    if (teamConfig.enabled) return false;
     // No password: Cloudflare Access is the only way in. Without Access configured either, it's an open dev setup.
     return !verifyAccess && hostAllowed(req);
   }
@@ -268,6 +270,7 @@ export async function createGatewayAuth({
       if (verifiedEmail) return { source: "cloudflare", email: verifiedEmail };
     }
     if (await passwordRequired()) return validSession(jar[COOKIE]) ? { source: "owner" } : null;
+    if (teamConfig.enabled) return null;
     return !verifyAccess && hostAllowed(req) ? { source: "owner" } : null;
   }
 

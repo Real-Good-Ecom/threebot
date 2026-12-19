@@ -24,6 +24,8 @@ export type ReviewedAction = {
   /** T3 remembers a refused command. An edited, previously refused draft gets a new ID. */
   dispatchId?: string;
   receiptId?: string;
+  /** Team Mode actor who sent or declined this action. */
+  decidedBy?: { id: string; name: string; role: "admin" | "member" | "viewer" };
 };
 
 /** A Bot's draft that still waits on the owner, as the list across Bots names it: who it goes to, never what it says. */

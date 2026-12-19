@@ -347,24 +347,44 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.deepEqual(repaired.turns, []);
 });
 
-test("Team Mode blocks viewer writes with 403 and attaches human sender attribution on member messages", async () => {
+test("Team Mode enforces admin room management, safe approval-required member messaging, and viewer read-only", async () => {
   let activeUser: TeamUser = {
-    id: "tailscale:alice@example.com",
-    email: "alice@example.com",
-    name: "Alice",
-    role: "member",
+    id: "tailscale:sam@example.com",
+    email: "sam@example.com",
+    name: "Sam",
+    role: "admin",
     source: "tailscale",
   };
-  const { routes, done } = await setup({
+  const { routes, rooms, done } = await setup({
     teamMode: true,
     resolveUser: () => activeUser,
   });
   try {
-    const created = await call(routes, request({ method: "POST", body: { name: "Team", members: ["alpha", "beta"] } }), "/api/rooms");
-    assert.equal(created.res.status, 201);
-    const id = (created.res.body as any).room.id;
+    // Admin creates a room (default test Bots launch with auto mode).
+    const createdAuto = await call(routes, request({ method: "POST", body: { name: "AutoRoom", members: ["alpha", "beta"] } }), "/api/rooms");
+    assert.equal(createdAuto.res.status, 201);
+    const autoId = (createdAuto.res.body as any).room.id as string;
 
-    const sent = await call(routes, request({ method: "POST", body: { text: "Ship M1" } }), `/api/rooms/${id}/messages`);
+    // Member cannot create, edit, reset, or delete Rooms, and cannot message a Room whose Bots run above approval-required.
+    activeUser = {
+      id: "tailscale:alice@example.com",
+      email: "alice@example.com",
+      name: "Alice",
+      role: "member",
+      source: "tailscale",
+    };
+    assert.equal((await call(routes, request({ method: "POST", body: { name: "MemberRoom", members: ["alpha", "beta"] } }), "/api/rooms")).res.status, 403);
+    assert.equal((await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${autoId}`)).res.status, 403);
+    assert.equal((await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/reset`)).res.status, 403);
+    assert.equal((await call(routes, request({ method: "DELETE" }), `/api/rooms/${autoId}`)).res.status, 403);
+    const blockedAutoMsg = await call(routes, request({ method: "POST", body: { text: "run shell" } }), `/api/rooms/${autoId}/messages`);
+    assert.equal(blockedAutoMsg.res.status, 403);
+    assert.match(String((blockedAutoMsg.res.body as any).error), /approval-required/);
+
+    // When all Room Bots run in approval-required mode, member messaging succeeds with human sender attribution.
+    await rooms.setMember(autoId, "alpha", { runtimeMode: "approval-required" });
+    await rooms.setMember(autoId, "beta", { runtimeMode: "approval-required" });
+    const sent = await call(routes, request({ method: "POST", body: { text: "Ship M2a" } }), `/api/rooms/${autoId}/messages`);
     assert.equal(sent.res.status, 202);
     assert.deepEqual(sentToEngine.at(-1).sender, {
       id: "tailscale:alice@example.com",
@@ -381,24 +401,24 @@ test("Team Mode blocks viewer writes with 403 and attaches human sender attribut
     };
     const readList = await call(routes, request(), "/api/rooms");
     assert.equal(readList.res.status, 200);
-    const readOne = await call(routes, request(), `/api/rooms/${id}`);
+    const readOne = await call(routes, request(), `/api/rooms/${autoId}`);
     assert.equal(readOne.res.status, 200);
 
-    const blockedMsg = await call(routes, request({ method: "POST", body: { text: "nope" } }), `/api/rooms/${id}/messages`);
+    const blockedMsg = await call(routes, request({ method: "POST", body: { text: "nope" } }), `/api/rooms/${autoId}/messages`);
     assert.equal(blockedMsg.res.status, 403);
     assert.match(String((blockedMsg.res.body as any).error), /Viewers cannot send room messages/);
 
     const blockedCreate = await call(routes, request({ method: "POST", body: { name: "Denied", members: ["alpha", "beta"] } }), "/api/rooms");
     assert.equal(blockedCreate.res.status, 403);
-    const blockedPatch = await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${id}`);
+    const blockedPatch = await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${autoId}`);
     assert.equal(blockedPatch.res.status, 403);
-    const blockedStop = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${id}/stop`);
+    const blockedStop = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/stop`);
     assert.equal(blockedStop.res.status, 403);
-    const blockedReset = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${id}/reset`);
+    const blockedReset = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${autoId}/reset`);
     assert.equal(blockedReset.res.status, 403);
-    const blockedDelete = await call(routes, request({ method: "DELETE" }), `/api/rooms/${id}`);
+    const blockedDelete = await call(routes, request({ method: "DELETE" }), `/api/rooms/${autoId}`);
     assert.equal(blockedDelete.res.status, 403);
-    assert.equal(sentToEngine.length, 1, "viewer message never reached the engine");
+    assert.equal(sentToEngine.length, 1, "viewer and privileged-room member messages never reached the engine");
   } finally {
     await done();
   }

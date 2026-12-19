@@ -117,7 +117,7 @@ test("gateway-auth ignores spoofed Tailscale/Cloudflare headers on direct localh
       appDir: dir,
       dataRoot: dir,
       localPort: 3780,
-      envPassword: "",
+      envPassword: "test-owner-password",
       appUrl: "",
       secondaryProfile: false,
       env: {
@@ -130,6 +130,7 @@ test("gateway-auth ignores spoofed Tailscale/Cloudflare headers on direct localh
     const spoofedReq = {
       headers: {
         host: "127.0.0.1:3780",
+        cookie: `${auth.cookieName}=${auth.makeSession()}`,
         "tailscale-user-login": "spoof@example.com",
         "tailscale-user-name": "Spoofed User",
         "cf-access-authenticated-user-email": "spoof@example.com",
@@ -145,6 +146,33 @@ test("gateway-auth ignores spoofed Tailscale/Cloudflare headers on direct localh
       role: "admin",
       source: "owner",
     });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("gateway-auth fails closed in Team Mode when no password, CF Access, Tailnet, or THREEBOT_TRUST_LOCAL is configured", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "team-auth-failclosed-"));
+  try {
+    const auth = await createGatewayAuth({
+      appDir: dir,
+      dataRoot: dir,
+      localPort: 3780,
+      envPassword: "",
+      appUrl: "",
+      secondaryProfile: false,
+      env: {
+        TEAM_ADMINS: "owner@example.com",
+        TEAM_VIEWERS: "guest@example.com",
+      },
+    });
+    assert.equal(auth.teamMode, true);
+    const directReq = {
+      headers: { host: "127.0.0.1:3780" },
+      socket: { remoteAddress: "127.0.0.1", localPort: 3780 },
+    } as unknown as IncomingMessage;
+    assert.equal(await auth.authed(directReq), false);
+    assert.equal(await auth.resolveUser(directReq), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
