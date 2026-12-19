@@ -3,7 +3,7 @@
 // composer, the view and the engine agree on what `@Name` means.
 import { mentionsInText } from "./mention-rules.mts";
 
-export type RoomAuthor = { kind: "user" } | { kind: "bot"; slug: string; name: string };
+export type RoomAuthor = { kind: "user"; name?: string } | { kind: "bot"; slug: string; name: string };
 
 export type RoomLine = {
   at: string;
@@ -42,7 +42,7 @@ export function isPass(text: string): boolean {
 
 /** One line of the transcript as the room and the prompt show it. */
 export function formatRoomLine(line: RoomLine): string {
-  const who = line.author.kind === "user" ? "User" : line.author.name;
+  const who = line.author.kind === "user" ? (line.author.name?.trim() || "User") : line.author.name;
   const quote = line.replyToName ? `[replying to ${line.replyToName}] ` : "";
   return `${who}: ${quote}${clip(line.text, 1_200)}`;
 }

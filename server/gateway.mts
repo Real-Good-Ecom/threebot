@@ -495,12 +495,16 @@ const launchDefaults = async () => {
   return { runtimeMode: settings.autoReview === false ? "full-access" : "auto", model: settings.defaultModel ?? undefined };
 };
 
+const resolveRequestUser = async (req: http.IncomingMessage) =>
+  auth.resolveUser(req, (await settingsStore.settingsOrDefaults()).userName);
+
 const authRoutes = createAuthRoutes({
   cookieName: auth.cookieName, makeSession: auth.makeSession, sign: auth.sign,
   passwordRequired: auth.passwordRequired, passwordMatches: auth.passwordMatches,
   authed: auth.authed, canLogin: auth.canLogin, onTailnet: auth.isOnTailnet,
   hasAccess: auth.hasAccess, readBody, send, isHttps,
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
 });
 const webhookRoutes = createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
@@ -706,7 +710,9 @@ const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
   freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
-  sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText, send, readBody, requireJson, checkOrigin,
+  sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
+  send, readBody, requireJson, checkOrigin,
 });
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
 const pushRoutes = createPushRoutes({ pushStore, sendBotImage, getLocale: settingsStore.resolveLocale, send, readBody, requireJson });

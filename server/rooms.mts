@@ -101,6 +101,11 @@ export type RoomRun = {
   /** When the outcome was recorded. */
   at?: string;
 };
+export type RoomTurnSender = {
+  id: string;
+  name: string;
+  role: "admin" | "member" | "viewer";
+};
 export type RoomTurn = {
   id: string;
   at: string;
@@ -109,6 +114,8 @@ export type RoomTurn = {
   replyTo: string | null;
   status: RoomTurnStatus;
   runs: RoomRun[];
+  /** Human sender attribution when Team Mode (or multi-user identity) is active. */
+  sender?: RoomTurnSender;
   /** The files sent with this message; `id` is the pending upload until a member claims its copy. */
   attachments?: RoomAttachment[];
 };

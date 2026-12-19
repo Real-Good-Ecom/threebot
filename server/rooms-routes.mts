@@ -13,6 +13,7 @@ import {
 } from "./rooms.mts";
 import { launchRoomThread, resolveMemberLaunch, type LaunchDefaults, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
 import { t3CauseHas } from "./t3-transient.mts";
+import { canSend, toTurnSender, type TeamUser } from "./team-auth.mts";
 import type { RoomEngine, RoomMessage } from "./room-turn.mts";
 
 /** A Bot as the room routes need it: identity, the avatar profile, and where its threads live. */
@@ -41,7 +42,7 @@ export type MemberView = RoomBotView & {
 };
 export type RoomView = Omit<Room, "members" | "formerMembers"> & { members: MemberView[]; formerMembers: MemberView[] };
 
-export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, send, readBody, requireJson, checkOrigin, log = () => {} }: {
+export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, teamMode = false, resolveUser, send, readBody, requireJson, checkOrigin, log = () => {} }: {
   rooms: RoomsStore;
   engine: RoomEngine;
   /** The same T3 client the engine uses. `dispatch` deletes a room's threads. */
@@ -57,6 +58,10 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
   freshContext?: () => Promise<boolean>;
   /** Optional secret masker applied to room messages and summaries in outgoing HTTP responses. */
   maskText?: (text: string) => string;
+  /** Whether Team Mode is enabled (records human sender attribution on every room turn). */
+  teamMode?: boolean;
+  /** Optional verified caller identity resolver used for Team Mode RBAC and turn sender attribution. */
+  resolveUser?: (req: Req) => Promise<TeamUser | null> | TeamUser | null;
   send: (res: Res, status: number, body: unknown, headers?: Record<string, string>) => void;
   readBody: (req: Req, limit?: number) => Promise<any>;
   requireJson: (req: Req) => void;
@@ -182,9 +187,17 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       const write = method !== "GET" && method !== "HEAD";
 
       try {
+        let caller: TeamUser | null = null;
         if (write) {
           requireJson(req);
           if (!checkOrigin(req)) return send(res, 403, { error: "forbidden origin" }), true;
+          if (resolveUser) {
+            caller = await resolveUser(req);
+            if (caller && !canSend(caller)) {
+              const error = action === "messages" ? "Viewers cannot send room messages." : "Viewers cannot modify rooms.";
+              return send(res, 403, { error }), true;
+            }
+          }
         }
 
         if (rest === "" || rest === "/") {
@@ -240,7 +253,8 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
           const attachments = validateAttachments((body as { attachments?: unknown }).attachments);
           if (!text.trim() && !attachments.length && !body.mentions?.length) return send(res, 400, { error: "a message needs text or a file" }), true;
           if (text.length > MAX_MESSAGE) return send(res, 400, { error: `the message is longer than ${MAX_MESSAGE} characters` }), true;
-          const result = await engine.send(id, { text, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, replyTo: body.replyTo ?? null, attachments });
+          const sender = caller && (teamMode || caller.source !== "owner") ? toTurnSender(caller) : undefined;
+          const result = await engine.send(id, { text, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, replyTo: body.replyTo ?? null, attachments, ...(sender ? { sender } : {}) });
           const payload = maskText ? { ...result, turn: { ...result.turn, text: safeText(result.turn.text) } } : result;
           return send(res, 202, payload, { "cache-control": "no-store" }), true;
         }

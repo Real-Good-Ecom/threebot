@@ -7,6 +7,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createRooms } from "./rooms.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import type { RoomEngine } from "./room-turn.mts";
+import type { TeamUser } from "./team-auth.mts";
 
 type FakeResponse = { status: number; body: unknown; headers: Record<string, string> };
 type FakeRequest = { method: string; headers: IncomingHttpHeaders; body: unknown };
@@ -48,7 +49,11 @@ const engine = {
   recover: async () => [],
 } as unknown as RoomEngine;
 
-async function setup({ freshContext }: { freshContext?: () => Promise<boolean> } = {}) {
+async function setup({ freshContext, teamMode, resolveUser }: {
+  freshContext?: () => Promise<boolean>;
+  teamMode?: boolean;
+  resolveUser?: (req: FakeRequest) => Promise<TeamUser | null> | TeamUser | null;
+} = {}) {
   launched.length = 0;
   deleted.length = 0;
   sentToEngine.length = 0;
@@ -59,6 +64,8 @@ async function setup({ freshContext }: { freshContext?: () => Promise<boolean> }
     bots: async () => bots,
     launch: async () => ({ runtimeMode: "auto" }),
     ...(freshContext ? { freshContext } : {}),
+    ...(teamMode !== undefined ? { teamMode } : {}),
+    ...(resolveUser ? { resolveUser } : {}),
     send,
     readBody: async (req: FakeRequest) => req.body,
     requireJson: (req: FakeRequest) => {
@@ -338,4 +345,61 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.equal(repaired.members[0].threadId, members[0].threadId);
   assert.equal(repaired.members[1].threadId, launched[0].threadId);
   assert.deepEqual(repaired.turns, []);
+});
+
+test("Team Mode blocks viewer writes with 403 and attaches human sender attribution on member messages", async () => {
+  let activeUser: TeamUser = {
+    id: "tailscale:alice@example.com",
+    email: "alice@example.com",
+    name: "Alice",
+    role: "member",
+    source: "tailscale",
+  };
+  const { routes, done } = await setup({
+    teamMode: true,
+    resolveUser: () => activeUser,
+  });
+  try {
+    const created = await call(routes, request({ method: "POST", body: { name: "Team", members: ["alpha", "beta"] } }), "/api/rooms");
+    assert.equal(created.res.status, 201);
+    const id = (created.res.body as any).room.id;
+
+    const sent = await call(routes, request({ method: "POST", body: { text: "Ship M1" } }), `/api/rooms/${id}/messages`);
+    assert.equal(sent.res.status, 202);
+    assert.deepEqual(sentToEngine.at(-1).sender, {
+      id: "tailscale:alice@example.com",
+      name: "Alice",
+      role: "member",
+    });
+
+    activeUser = {
+      id: "tailscale:bob@example.com",
+      email: "bob@example.com",
+      name: "Bob",
+      role: "viewer",
+      source: "tailscale",
+    };
+    const readList = await call(routes, request(), "/api/rooms");
+    assert.equal(readList.res.status, 200);
+    const readOne = await call(routes, request(), `/api/rooms/${id}`);
+    assert.equal(readOne.res.status, 200);
+
+    const blockedMsg = await call(routes, request({ method: "POST", body: { text: "nope" } }), `/api/rooms/${id}/messages`);
+    assert.equal(blockedMsg.res.status, 403);
+    assert.match(String((blockedMsg.res.body as any).error), /Viewers cannot send room messages/);
+
+    const blockedCreate = await call(routes, request({ method: "POST", body: { name: "Denied", members: ["alpha", "beta"] } }), "/api/rooms");
+    assert.equal(blockedCreate.res.status, 403);
+    const blockedPatch = await call(routes, request({ method: "PATCH", body: { guidance: "x" } }), `/api/rooms/${id}`);
+    assert.equal(blockedPatch.res.status, 403);
+    const blockedStop = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${id}/stop`);
+    assert.equal(blockedStop.res.status, 403);
+    const blockedReset = await call(routes, request({ method: "POST", body: {} }), `/api/rooms/${id}/reset`);
+    assert.equal(blockedReset.res.status, 403);
+    const blockedDelete = await call(routes, request({ method: "DELETE" }), `/api/rooms/${id}`);
+    assert.equal(blockedDelete.res.status, 403);
+    assert.equal(sentToEngine.length, 1, "viewer message never reached the engine");
+  } finally {
+    await done();
+  }
 });

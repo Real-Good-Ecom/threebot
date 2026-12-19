@@ -8,7 +8,13 @@ import { createRoomEngine } from "../room-turn.mts";
 import { createRoomRoutes } from "../rooms-routes.mts";
 import type { LaunchDefaults } from "../rooms-threads.mts";
 import type { RoomsStore } from "../rooms.mts";
+import type { TeamUser } from "../team-auth.mts";
 import type { SendFn } from "./router.mts";
+
+/** Native Bots can always join Rooms; adopted project Bots opt in via `allowInRooms: true`. */
+export function canJoinRooms(bot: Pick<Bot, "adopted" | "allowInRooms">): boolean {
+  return !bot.adopted || bot.allowInRooms === true;
+}
 
 export function createGatewayRooms({
   rooms,
@@ -20,6 +26,8 @@ export function createGatewayRooms({
   freshContext,
   sendPush,
   maskText,
+  teamMode = false,
+  resolveUser,
   send,
   readBody,
   requireJson,
@@ -35,6 +43,8 @@ export function createGatewayRooms({
   freshContext: () => Promise<boolean>;
   sendPush: (payload: PushPayload) => Promise<unknown>;
   maskText?: (text: string) => string;
+  teamMode?: boolean;
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null> | TeamUser | null;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
@@ -51,7 +61,7 @@ export function createGatewayRooms({
   const roomEngine = createRoomEngine({
     rooms,
     rpc: roomRpc,
-    bots: async () => new Map((await listBots()).filter((bot) => !bot.adopted).map((bot) => [bot.slug, bot])),
+    bots: async () => new Map((await listBots()).filter(canJoinRooms).map((bot) => [bot.slug, bot])),
     defaults: launchDefaults,
     // One push per turn. It carries the room, so the device that has that room open is skipped the
     // same way a device looking at a Bot's conversation is.
@@ -75,8 +85,8 @@ export function createGatewayRooms({
     rooms,
     engine: roomEngine,
     rpc: roomRpc,
-    // A Bot made from a project works in the user's own folder, so it can't join a room.
-    bots: async () => (await listBots()).filter((bot) => !bot.adopted).map((bot) => ({
+    // Adopted project Bots stay out of Rooms unless explicitly opted in via `allowInRooms: true`.
+    bots: async () => (await listBots()).filter(canJoinRooms).map((bot) => ({
       slug: bot.slug,
       name: bot.name,
       label: bot.label,
@@ -92,6 +102,8 @@ export function createGatewayRooms({
     launch: launchDefaults,
     freshContext,
     maskText,
+    teamMode,
+    resolveUser,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,
     requireJson,

@@ -17,6 +17,8 @@ export interface Bot {
   projectId: string | null; mainThreadId: string | null; createdAt: string; updatedAt?: string;
   /** Made from an existing T3 project: it lives in that project's folder, with its own things in `.bot/`. */
   adopted: boolean;
+  /** Opt-in: allow an adopted project Bot to participate in multi-Bot Rooms (default false). */
+  allowInRooms?: boolean;
   /** The machine the Bot is currently active on ("local": this one, or a remote T3 environmentId). */
   environmentId: string;
   /** Portable placement metadata: where the Bot is homed, currently active, and its per-machine placements. */
@@ -78,7 +80,7 @@ function metadataProblem(meta: any): string | null {
   for (const key of ["section", "projectId", "mainThreadId"]) {
     if (meta[key] !== undefined && meta[key] !== null && typeof meta[key] !== "string") return `${key} must be a string or null`;
   }
-  for (const key of ["pinned", "hidden", "primary", "creator", "notifications"]) {
+  for (const key of ["pinned", "hidden", "primary", "creator", "notifications", "allowInRooms"]) {
     if (meta[key] !== undefined && typeof meta[key] !== "boolean") return `${key} must be a boolean`;
   }
   return null;
