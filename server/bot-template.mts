@@ -52,10 +52,12 @@ export const PROVIDER_CUT_BYTES = 24 * 1024;
  * part that grows, last. A Bot in its own folder keeps its standing instructions above the block.
  * Long walkthroughs live in the bundled docs (`threebot_docs`); this block keeps the rules.
  */
-export function renderAgentsMd({ bot, settings, botsRoot, executor = null, memory = null, instructions = null }: {
+export function renderAgentsMd({ bot, settings, botsRoot, executor = null, memory = null, instructions = null, sharedMemoryPath }: {
   bot: TemplateBot; settings: TemplateSettings; botsRoot: string; executor?: TemplateExecutor | null; memory?: MemorySnapshot | null;
   /** An adopted Bot's standing instructions (`.bot/INSTRUCTIONS.md`), already sanitized. Other Bots keep theirs above the block. */
   instructions?: string | null;
+  /** Optional Space-isolated shared memory path (`null` disables shared memory; `undefined` uses global). */
+  sharedMemoryPath?: string | null;
 }): string {
   const ask = (settings.rules?.alwaysAsk ?? []).map((r) => `- ${r}`).join("\n") || "- (none)";
   const allow = (settings.rules?.allowWithoutAsking ?? []).map((r) => `- ${r}`).join("\n") || "- (none)";
@@ -102,8 +104,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 ## Memory
 - Your memory is \`${own}memory/MEMORY.md\`, a Markdown file you edit directly (${userName}'s Memory tab); its content is in the \`<memory>\` block at the end of this block, but read the file before changing it.
 - Save lasting preferences, rules, decisions and facts about people and accounts as you learn them: short lines under headings, merged, stale or "forget" lines removed. Never passwords, keys, tokens or identity numbers (Vault).
-- Facts every Bot needs (name, timezone, key people): \`${botsRoot}/.botapp/shared-memory.md\`.
-- Before adding to either memory file, read its tombstones if present (\`${own}memory/tombstones.json\` or \`shared-memory.md.tombstones.json\` beside it): never restore removed lines unless ${userName} explicitly asks, nor copy or repeat either file. Routines (except memory tidy), rooms and Bot-to-Bot turns only add lines, within the size limit.
+- ${sharedMemoryPath === null ? "Shared memory is disabled for this Bot's Space (do not read or write global shared memory)." : `Facts every Bot needs (name, timezone, key people): \`${sharedMemoryPath ?? `${botsRoot}/.botapp/shared-memory.md`}\`.`}
+- Before adding to ${sharedMemoryPath === null ? "your memory file" : "either memory file"}, read its tombstones if present (\`${own}memory/tombstones.json\`${sharedMemoryPath === null ? "" : " or `shared-memory.md.tombstones.json` beside it"}): never restore removed lines unless ${userName} explicitly asks, nor copy or repeat ${sharedMemoryPath === null ? "the file" : "either file"}. Routines (except memory tidy), rooms and Bot-to-Bot turns only add lines, within the size limit.
 - \`${own}memory/log.md\` is your dated work journal (not loaded at start); details go in \`${own}memory/notes/<topic>.md\`, pointed to from MEMORY.md. Don't assume past-dated future items happened.
 - Recall with \`memory_search\` on the \`bot\` MCP server: it covers MEMORY.md, your notes, your log and the shared memory.
 

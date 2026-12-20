@@ -6,7 +6,7 @@ import type { BotModelSyncEntry } from "../lib/botModel";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
 import type { PendingDraft } from "../../../shared/reviewed-actions.mts";
 import type { VaultItem } from "../lib/vault";
-import type { TeamRosterMember, TeamUserInfo } from "../lib/api";
+import type { TeamRosterMember, TeamSpace, TeamUserInfo } from "../lib/api";
 import type {
   Bot, DetailsTab, Machine, ModelSelection, ProjectShell, Provider, ProviderModelPreferences,
   Run, RuntimeFeatures, RuntimeRequest, ScheduledTask, Settings, SnoozePreset, Subagent,
@@ -77,6 +77,9 @@ export type State = {
   teamMode: boolean;
   teamUser: TeamUserInfo | null;
   teamRoster: TeamRosterMember[];
+  teamSpaces: TeamSpace[];
+  teamSpacesActive: boolean;
+  activeSpaceId: string | null;
   connection: "connecting" | "open" | "closed";
   /** This page opened from what the device kept, or lost a socket it had: what is on screen is the last copy. */
   offline: boolean;
@@ -183,6 +186,9 @@ export const useApp = create<State>(() => ({
   teamMode: false,
   teamUser: null,
   teamRoster: [],
+  teamSpaces: [],
+  teamSpacesActive: false,
+  activeSpaceId: null,
   connection: "closed",
   offline: false,
   roomStale: false,

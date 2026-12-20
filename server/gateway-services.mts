@@ -23,6 +23,7 @@ import { createRoutineProgressTools, ROUTINE_PROGRESS_TOOLS } from "./routine-pr
 import { hasT3Receipt, isT3Refusal } from "./reviewed-actions.mts";
 import { createExecutorProxyRoutes } from "./routes/executor-proxy.mts";
 import type { SettingsStore } from "./routes/settings.mts";
+import { allowedProjectAreasForBot, canBotsInteract, sharedMemoryFileForBot, type TeamSpace } from "./team-spaces.mts";
 import type { T3Client } from "./t3rpc.mts";
 import { aggregateTurnUsage, createTelemetry, detectInstallType, detectT3Version, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { withTimeout } from "./timeout.mts";
@@ -81,6 +82,7 @@ export function createGatewayMcpServices({
   threadLineage,
   feedbackTools = null,
   draftTools = null,
+  getSpaces,
   recordAudit,
 }: {
   appDir: string;
@@ -109,14 +111,73 @@ export function createGatewayMcpServices({
   threadLineage?: Parameters<typeof createBotTools>[0]["threadLineage"];
   feedbackTools?: ExtraTools | null;
   draftTools?: ExtraTools | null;
+  getSpaces?: () => Promise<TeamSpace[]>;
   recordAudit: (entry: AuditInput) => void;
 }) {
   const docsRegistry = createDocsRegistry();
   const docsTools = createDocsExtraTools({ registry: docsRegistry, version, log: (line) => console.log(line) });
+  const spacesDir = path.join(appDir, "spaces");
+  const defaultSharedMemory = path.join(appDir, "shared-memory.md");
 
   const projectTools: ExtraTools = {
     tools: PROJECT_TOOLS,
-    call: createProjectTools({ projects, appUrl, log: (line) => console.log(line) }),
+    call: createProjectTools({
+      projects,
+      appUrl,
+      allowedAreasForBot: getSpaces
+        ? async (botSlug) => allowedProjectAreasForBot(await getSpaces(), botSlug)
+        : undefined,
+      hasIsolatedSpaces: getSpaces
+        ? async () => (await getSpaces()).some((s) => s.isolateBots)
+        : undefined,
+      canInteract: getSpaces
+        ? async (fromSlug, toSlug) => canBotsInteract(await getSpaces(), fromSlug, toSlug)
+        : undefined,
+      allowedBotsForBot: getSpaces
+        ? async (botSlug) => {
+            const spaces = await getSpaces();
+            const isolated = spaces.filter((s) => s.isolateBots && s.bots.includes(botSlug.trim().toLowerCase()));
+            if (isolated.length === 0) return null;
+            const bots = await botWorkspace.listBots();
+            const slugs = new Set<string>();
+            for (const bot of bots) {
+              if (canBotsInteract(spaces, botSlug, bot.slug).allowed) slugs.add(bot.slug.toLowerCase());
+            }
+            return slugs;
+          }
+        : undefined,
+      allowedThreadIdsForBot: getSpaces
+        ? async (botSlug) => {
+            const spaces = await getSpaces();
+            const isolated = spaces.filter((s) => s.isolateBots && s.bots.includes(botSlug.trim().toLowerCase()));
+            if (isolated.length === 0) return null;
+            const bots = await botWorkspace.listBots();
+            const ids = new Set<string>();
+            for (const bot of bots) {
+              if (canBotsInteract(spaces, botSlug, bot.slug).allowed && bot.mainThreadId) {
+                ids.add(bot.mainThreadId);
+              }
+            }
+            return ids;
+          }
+        : undefined,
+      allowedProjectIdsForBot: getSpaces
+        ? async (botSlug) => {
+            const spaces = await getSpaces();
+            const isolated = spaces.filter((s) => s.isolateBots && s.bots.includes(botSlug.trim().toLowerCase()));
+            if (isolated.length === 0) return null;
+            const bots = await botWorkspace.listBots();
+            const ids = new Set<string>();
+            for (const bot of bots) {
+              if (canBotsInteract(spaces, botSlug, bot.slug).allowed && bot.projectId) {
+                ids.add(bot.projectId);
+              }
+            }
+            return ids;
+          }
+        : undefined,
+      log: (line) => console.log(line),
+    }),
     instructions: "Also the user's Projects board (projects_* tools): their projects, to-dos, machines, what runs where, repos and links, shown live on their Projects page.",
   };
   const routineProgressTools: ExtraTools = {
@@ -166,6 +227,9 @@ export function createGatewayMcpServices({
           return { state: isT3Refusal(error, threadId) ? "refused" : "unconfirmed", error: error instanceof Error ? error.message : String(error) };
         }
       },
+      canInteract: getSpaces
+        ? async (fromSlug, toSlug) => canBotsInteract(await getSpaces(), fromSlug, toSlug)
+        : undefined,
       audit: (entry) => recordAudit(entry),
       log: (line) => console.log(line),
     }),
@@ -173,7 +237,13 @@ export function createGatewayMcpServices({
   };
   const memorySearchTools: ExtraTools = {
     tools: MEMORY_SEARCH_TOOLS,
-    call: createMemorySearchTools({ sharedFile: path.join(appDir, "shared-memory.md"), log: (line) => console.log(line) }),
+    call: createMemorySearchTools({
+      sharedFile: defaultSharedMemory,
+      resolveSharedFile: getSpaces
+        ? async (botSlug) => sharedMemoryFileForBot(await getSpaces(), botSlug, defaultSharedMemory, spacesDir)
+        : undefined,
+      log: (line) => console.log(line),
+    }),
     instructions: "Also a read-only search over your own saved memory (memory_search): MEMORY.md, your notes, your log and the shared memory file, as matching blocks with their file and line numbers.",
   };
 

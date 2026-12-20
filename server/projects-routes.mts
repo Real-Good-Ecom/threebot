@@ -6,6 +6,8 @@
 
 import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
 import type { ProjectStore, ProjectsError } from "./projects.mts";
+import type { TeamUser } from "./team-auth.mts";
+import { allowedBotSlugsForUser, allowedProjectAreasForUser, filterProjectsForAreas, type TeamSpace } from "./team-spaces.mts";
 
 const HEARTBEAT_MS = 25_000;
 
@@ -33,7 +35,7 @@ export function sameOrigin(req: { headers: IncomingHttpHeaders }): boolean {
  * `checkOrigin` lets the gateway use its own origin policy when it has one.
  * `enabled` is the Settings → Labs switch: while it's off every /api/projects route answers 404.
  */
-export function createProjectRoutes<Req extends ProjectsRequest, Res extends ProjectsResponse>({ projects, send, readBody, requireJson, heartbeatMs = HEARTBEAT_MS, log = () => {}, checkOrigin = sameOrigin, enabled = async () => true }: {
+export function createProjectRoutes<Req extends ProjectsRequest, Res extends ProjectsResponse>({ projects, send, readBody, requireJson, heartbeatMs = HEARTBEAT_MS, log = () => {}, checkOrigin = sameOrigin, enabled = async () => true, teamMode = false, resolveUser, getSpaces, resolveUserLinkScope }: {
   projects: ProjectStore;
   send: (res: Res, status: number, body: unknown, headers?: Record<string, string>) => void;
   readBody: (req: Req, limit?: number) => Promise<unknown>;
@@ -42,16 +44,50 @@ export function createProjectRoutes<Req extends ProjectsRequest, Res extends Pro
   log?: (line: string) => void;
   checkOrigin?: (req: Req) => boolean;
   enabled?: () => Promise<boolean>;
+  teamMode?: boolean;
+  resolveUser?: (req: Req) => Promise<TeamUser | null> | TeamUser | null;
+  getSpaces?: () => Promise<TeamSpace[]>;
+  resolveUserLinkScope?: (user: TeamUser) => Promise<{ threadIds: ReadonlySet<string>; projectIds: ReadonlySet<string> } | null>;
 }) {
-  const streams = new Set<Res>();
+  const streams = new Set<{ res: Res; user: TeamUser | null }>();
   const closers = new Map<Res, () => void>();
 
+  const scopeFor = async (user: TeamUser | null): Promise<{ areas: Set<string>; bots: Set<string> | null; threads: ReadonlySet<string> | null; projects: ReadonlySet<string> | null } | null> => {
+    if (!teamMode || !user || user.role === "admin" || !getSpaces) return null;
+    const spaces = await getSpaces();
+    const areas = allowedProjectAreasForUser(spaces, user, true);
+    if (areas === null) return null;
+    const linkScope = resolveUserLinkScope ? await resolveUserLinkScope(user).catch(() => null) : null;
+    return {
+      areas,
+      bots: allowedBotSlugsForUser(spaces, user, true),
+      threads: linkScope?.threadIds ?? null,
+      projects: linkScope?.projectIds ?? null,
+    };
+  };
+
   projects.subscribe((event) => {
-    const data = `event: change\ndata: ${JSON.stringify(event)}\n\n`;
-    for (const res of streams) res.write(data);
+    const rawData = `event: change\ndata: ${JSON.stringify(event)}\n\n`;
+    const minimalData = `event: change\ndata: ${JSON.stringify({ version: event.version })}\n\n`;
+    for (const entry of streams) {
+      if (!teamMode || !entry.user || entry.user.role === "admin" || !getSpaces) {
+        entry.res.write(rawData);
+        continue;
+      }
+      // When Spaces are configured, emit only a minimal refresh signal (version) without leaking foreign item payloads.
+      // When 0 Spaces exist, preserve flat Team Mode behavior unchanged.
+      void getSpaces()
+        .then((spaces) => {
+          if (!streams.has(entry)) return;
+          entry.res.write(spaces.length > 0 ? minimalData : rawData);
+        })
+        .catch(() => {
+          if (streams.has(entry)) entry.res.write(minimalData);
+        });
+    }
   });
 
-  function openStream(req: Req, res: Res) {
+  function openStream(req: Req, res: Res, user: TeamUser | null) {
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform",
@@ -61,10 +97,11 @@ export function createProjectRoutes<Req extends ProjectsRequest, Res extends Pro
       "x-content-type-options": "nosniff",
     });
     res.write(`retry: 3000\n\n`);
-    streams.add(res);
+    const entry = { res, user };
+    streams.add(entry);
     const beat = setInterval(() => res.write(`: keep-alive\n\n`), heartbeatMs);
     beat.unref?.();
-    const close = () => { clearInterval(beat); streams.delete(res); closers.delete(res); };
+    const close = () => { clearInterval(beat); streams.delete(entry); closers.delete(res); };
     req.on("close", close);
     res.on("error", close);
     closers.set(res, () => { close(); res.end(); });
@@ -77,11 +114,29 @@ export function createProjectRoutes<Req extends ProjectsRequest, Res extends Pro
     if (p !== "/api/projects" && !p.startsWith("/api/projects/")) return false;
     if (!(await enabled())) { send(res, 404, { error: "not found" }); return true; }
     if (p === "/api/projects" && req.method === "GET") {
-      send(res, 200, await projects.snapshot(), { "cache-control": "no-store" });
+      const snap = await projects.snapshot();
+      if (teamMode && resolveUser && getSpaces) {
+        const caller = await resolveUser(req);
+        if (!caller) { send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" }); return true; }
+        const scope = await scopeFor(caller);
+        if (scope) {
+          const visibleItems = filterProjectsForAreas(snap.items, scope.areas, scope.bots, scope.threads, scope.projects);
+          const visibleIds = new Set(visibleItems.map((item) => item.id));
+          const filteredActivity = snap.activity.filter((entry) => visibleIds.has(entry.itemId));
+          send(res, 200, { ...snap, items: visibleItems, activity: filteredActivity }, { "cache-control": "no-store" });
+          return true;
+        }
+      }
+      send(res, 200, snap, { "cache-control": "no-store" });
       return true;
     }
     if (p === "/api/projects/events" && req.method === "GET") {
-      openStream(req, res);
+      let caller: TeamUser | null = null;
+      if (teamMode && resolveUser) {
+        caller = await resolveUser(req);
+        if (!caller) { send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" }); return true; }
+      }
+      openStream(req, res, caller);
       return true;
     }
     if ((p === "/api/projects/items" || p === "/api/projects/delete") && req.method === "POST") {

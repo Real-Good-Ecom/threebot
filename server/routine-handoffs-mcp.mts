@@ -201,6 +201,7 @@ export function createRoutineHandoffTools({
   routineRecords = async () => ({}),
   knownSecret,
   deliver,
+  canInteract,
   audit = () => {},
   log = (_line: string) => {},
 }: {
@@ -218,6 +219,8 @@ export function createRoutineHandoffTools({
   knownSecret?: (text: string) => boolean;
   /** Post `text` to `target` with T3 command id `commandId`; never throws for a refusal. */
   deliver: (input: { sender: HandoffBotRecord; recipient: HandoffBotRecord; target: DeliveryTarget; text: string; commandId: string }) => Promise<DeliveryOutcome>;
+  /** Optional mechanical Space isolation check blocking cross-space handoffs between Bots. */
+  canInteract?: (fromSlug: string, toSlug: string) => Promise<{ allowed: boolean; reason?: string }> | { allowed: boolean; reason?: string };
   audit?: (entry: HandoffAudit) => void;
   log?: (line: string) => void;
 }) {
@@ -260,6 +263,19 @@ export function createRoutineHandoffTools({
           const recipient = findHandoffBot(bots, args.toBot);
           if (!recipient) return toolError(`No single Bot is called "${args.toBot.replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, 60)}". Use its slug (its folder name).`);
           if (recipient.slug === me.slug) return toolError("A Bot can't hand off to itself. Name another Bot in toBot.");
+          if (canInteract) {
+            const verdict = await canInteract(me.slug, recipient.slug);
+            if (!verdict.allowed) {
+              audit({
+                botSlug: me.slug,
+                action: "routine_handoff.isolated",
+                target: recipient.slug,
+                status: "error",
+                details: { reason: verdict.reason ?? "Cross-space handoff blocked by Space isolation policy." },
+              });
+              return toolError(verdict.reason ?? "Cross-space handoff blocked by Space isolation policy.");
+            }
+          }
           if (!recipient.mainThreadId) return toolError(`${recipient.name} has no main conversation to deliver to yet.`);
           // The two Bots as they are now; rechecked after every wait below, so a Bot deleted or
           // replaced meanwhile (its slug reused) never gets a delivery meant for the old one.
@@ -370,7 +386,16 @@ export function createRoutineHandoffTools({
         case "routine_handoff_list": {
           if (args.includeEvents !== undefined && typeof args.includeEvents !== "boolean") return toolError("includeEvents must be a boolean.");
           const { limit, offset } = listPaging(args.limit, args.cursor);
-          const groups = await listRoutineHandoffs(store, me.slug, { role: args.role, routineId: args.routineId, key: args.key }, isLive);
+          const rawGroups = await listRoutineHandoffs(store, me.slug, { role: args.role, routineId: args.routineId, key: args.key }, isLive);
+          let groups = rawGroups;
+          if (canInteract) {
+            const kept: HandoffGroup[] = [];
+            for (const g of rawGroups) {
+              const peer = g.originBotSlug === me.slug ? g.recipientBotSlug : g.originBotSlug;
+              if ((await canInteract(me.slug, peer)).allowed) kept.push(g);
+            }
+            groups = kept;
+          }
           const page: ReturnType<typeof view>[] = [];
           let bytes = 0;
           let index = offset;
@@ -385,6 +410,41 @@ export function createRoutineHandoffTools({
           return toolJson({ handoffs: page, total: groups.length, ...(index < groups.length ? { nextCursor: `o${index}` } : {}) });
         }
         case "routine_handoff_reply": {
+          if (canInteract) {
+            const groups = await listRoutineHandoffs(store, me.slug, { role: "recipient" }, isLive);
+            const slugsToCheck = new Set<string>();
+            const trimmedHandoffId = typeof args.handoffId === "string" ? args.handoffId.trim() : "";
+            const trimmedKey = typeof args.key === "string" ? args.key.trim() : "";
+            if (trimmedHandoffId) {
+              const matched = groups.find((g) => g.id === trimmedHandoffId);
+              if (!matched) {
+                return toolError("Handoff not found or blocked by Space isolation policy.");
+              }
+              slugsToCheck.add(matched.originBotSlug);
+            }
+            if (typeof args.fromBot === "string" && args.fromBot.trim()) {
+              const sender = findHandoffBot(bots, args.fromBot);
+              if (sender) slugsToCheck.add(sender.slug);
+            }
+            if (trimmedKey) {
+              for (const g of groups) {
+                if (g.key === trimmedKey) slugsToCheck.add(g.originBotSlug);
+              }
+            }
+            for (const originSlug of slugsToCheck) {
+              const verdict = await canInteract(me.slug, originSlug);
+              if (!verdict.allowed) {
+                audit({
+                  botSlug: me.slug,
+                  action: "routine_handoff.isolated",
+                  target: originSlug,
+                  status: "error",
+                  details: { reason: verdict.reason ?? "Cross-space handoff reply blocked by Space isolation policy." },
+                });
+                return toolError(verdict.reason ?? "Cross-space handoff reply blocked by Space isolation policy.");
+              }
+            }
+          }
           const answered = await replyRoutineHandoff(
             store,
             identity(me),

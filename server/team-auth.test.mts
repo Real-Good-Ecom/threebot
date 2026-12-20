@@ -222,7 +222,7 @@ test("GET /api/me returns 401 when unauthenticated and { teamMode, user } when a
   const handled2 = await authRoutes.handle(req, res, new URL("http://127.0.0.1:3780/api/me"));
   assert.equal(handled2, true);
   assert.equal(lastStatus, 200);
-  assert.deepEqual(lastBody, { teamMode: true, user: currentUser });
+  assert.deepEqual(lastBody, { teamMode: true, user: currentUser, spacesActive: false, spaces: [] });
   assert.equal(lastHeaders?.["cache-control"], "no-store");
 });
 

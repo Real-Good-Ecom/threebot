@@ -2,6 +2,7 @@
 // Opt-in: returns empty lists and no-ops when Team Mode is off. Never exposes raw emails in roster output.
 import type { IncomingMessage } from "node:http";
 import { displayNameFromEmail, type TeamConfig, type TeamRole, type TeamUser } from "./team-auth.mts";
+import { allowedRoomIdsForUser, visibleMemberEmailsForUser, type TeamSpace } from "./team-spaces.mts";
 import { createRouter, type SendFn } from "./routes/router.mts";
 
 export interface TeamRosterMember {
@@ -186,6 +187,7 @@ export function createTeamRoutes({
   teamConfig,
   presence,
   resolveUser,
+  getSpaces,
   send,
   readBody,
   requireJson,
@@ -197,6 +199,7 @@ export function createTeamRoutes({
   teamConfig: TeamConfig;
   presence: TeamPresenceStore;
   resolveUser: (req: IncomingMessage) => Promise<TeamUser | null>;
+  getSpaces?: () => Promise<TeamSpace[]>;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
@@ -216,13 +219,59 @@ export function createTeamRoutes({
     onPresenceChange();
   };
 
-  router.get("/api/team/roster", ({ res }) => {
-    return send(res, 200, { teamMode, members: teamMode ? roster : [] }, headers);
+  const emailFromUserId = (userId: string): string | null => {
+    const idx = userId.indexOf(":");
+    if (idx < 0) return null;
+    const rest = userId.slice(idx + 1).trim().toLowerCase();
+    return rest.includes("@") ? rest : null;
+  };
+
+  router.get("/api/team/roster", async ({ req, res }) => {
+    if (!teamMode) return send(res, 200, { teamMode: false, members: [] }, headers);
+    if (!getSpaces) return send(res, 200, { teamMode: true, members: roster }, headers);
+    const caller = await resolveUser(req);
+    if (!caller) return send(res, 403, { error: "Unable to verify team caller." }, headers);
+    const spaces = await getSpaces();
+    const visibleEmails = visibleMemberEmailsForUser(spaces, caller, true);
+    if (!visibleEmails) return send(res, 200, { teamMode: true, members: roster }, headers);
+    const scopedConfig: TeamConfig = {
+      enabled: true,
+      admins: teamConfig.admins,
+      members: new Set([...teamConfig.members].filter((e) => visibleEmails.has(e))),
+      viewers: new Set([...teamConfig.viewers].filter((e) => visibleEmails.has(e))),
+    };
+    return send(res, 200, { teamMode: true, members: teamRosterFromConfig(scopedConfig) }, headers);
   });
 
-  router.get("/api/team/presence", ({ res, url }) => {
+  router.get("/api/team/presence", async ({ req, res, url }) => {
+    if (!teamMode) return send(res, 200, { teamMode: false, online: [] }, headers);
     const scope = url.searchParams.get("scope") ?? undefined;
-    return send(res, 200, { teamMode, online: teamMode ? presence.list(scope) : [] }, headers);
+    if (!getSpaces) return send(res, 200, { teamMode: true, online: presence.list(scope) }, headers);
+    const caller = await resolveUser(req);
+    if (!caller) return send(res, 403, { error: "Unable to verify team caller." }, headers);
+    const spaces = await getSpaces();
+    const allowedRooms = allowedRoomIdsForUser(spaces, caller, true);
+    const visibleEmails = visibleMemberEmailsForUser(spaces, caller, true);
+    if (allowedRooms && scope?.startsWith("room:")) {
+      const roomId = scope.slice("room:".length);
+      if (!allowedRooms.has(roomId)) {
+        return send(res, 403, { error: "You do not have access to this Room's Space." }, headers);
+      }
+    }
+    let online = presence.list(scope);
+    if (allowedRooms || visibleEmails) {
+      online = online.filter((entry) => {
+        if (allowedRooms && entry.scope.startsWith("room:")) {
+          if (!allowedRooms.has(entry.scope.slice("room:".length))) return false;
+        }
+        if (visibleEmails && entry.role !== "admin") {
+          const email = emailFromUserId(entry.id);
+          if (!email || !visibleEmails.has(email)) return false;
+        }
+        return true;
+      });
+    }
+    return send(res, 200, { teamMode: true, online }, headers);
   });
 
   router.post("/api/team/presence", async ({ req, res }) => {
@@ -231,11 +280,34 @@ export function createTeamRoutes({
     if (!caller) return send(res, 403, { error: "Unable to verify team caller." }, headers);
     requireJson(req);
     const body = (await readBody(req, 4096)) ?? {};
+    const requestedScope = typeof body?.scope === "string" ? body.scope.trim() : undefined;
+    let allowedRooms: Set<string> | null = null;
+    let visibleEmails: Set<string> | null = null;
+    if (getSpaces) {
+      const spaces = await getSpaces();
+      allowedRooms = allowedRoomIdsForUser(spaces, caller, true);
+      visibleEmails = visibleMemberEmailsForUser(spaces, caller, true);
+      if (allowedRooms && requestedScope?.startsWith("room:")) {
+        if (!allowedRooms.has(requestedScope.slice("room:".length))) {
+          return send(res, 403, { error: "You do not have access to this Room's Space." }, headers);
+        }
+      }
+    }
     const result = body?.leave === true
       ? presence.leave(caller.id)
-      : presence.heartbeat(caller, body?.scope);
+      : presence.heartbeat(caller, requestedScope);
     if (result.changed) emitPresence();
-    return send(res, 200, { teamMode: true, online: result.entries }, headers);
+    const entries = allowedRooms || visibleEmails
+      ? result.entries.filter((entry) => {
+          if (allowedRooms && entry.scope.startsWith("room:") && !allowedRooms.has(entry.scope.slice("room:".length))) return false;
+          if (visibleEmails && entry.role !== "admin") {
+            const email = emailFromUserId(entry.id);
+            if (!email || !visibleEmails.has(email)) return false;
+          }
+          return true;
+        })
+      : result.entries;
+    return send(res, 200, { teamMode: true, online: entries }, headers);
   });
 
   return { handle: router.handle };

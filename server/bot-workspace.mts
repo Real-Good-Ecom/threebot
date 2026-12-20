@@ -160,6 +160,8 @@ export interface BotWorkspaceDeps {
   scheduleSync: () => void;
   recordAudit: (entry: AuditInput) => void;
   runProvisionerNow: () => Promise<unknown> | void;
+  /** Optional per-Bot shared-memory resolver for Space isolation (`null` disables shared memory). */
+  resolveSharedMemoryFile?: (botSlug: string) => Promise<string | null> | string | null;
 }
 
 export function createBotWorkspace(deps: BotWorkspaceDeps) {
@@ -574,9 +576,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           skippedApps: (executorConfig.profile as ExecutorProfile & { skippedApps?: string[] }).skippedApps ?? [],
         }
       : null;
-    const memory = snapshot ?? await readSnapshot({ botDir: bot.dataDir, sharedFile: path.join(botsRoot, ".botapp", "shared-memory.md") });
+    const sharedPath = deps.resolveSharedMemoryFile
+      ? await deps.resolveSharedMemoryFile(bot.slug)
+      : path.join(botsRoot, ".botapp", "shared-memory.md");
+    const memory = snapshot ?? await readSnapshot({ botDir: bot.dataDir, sharedFile: sharedPath });
     const instructions = adoption ? await readAdoptedInstructions(bot.dataDir) : null;
-    const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions });
+    const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions, sharedMemoryPath: sharedPath });
     if (adoption) return writeAdoptedInstructions(adoption, block);
     const file = path.join(dir, "AGENTS.md");
     const existing = await readTextIfExists(file);
@@ -626,14 +631,17 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
 
   /** Renders an adopted Bot's instruction files in memory when neither exists on disk yet. */
   async function renderAdoptedFallback(bot: Bot): Promise<Array<{ file: string; content: string }>> {
+    const sharedPath = deps.resolveSharedMemoryFile
+      ? await deps.resolveSharedMemoryFile(bot.slug)
+      : path.join(botsRoot, ".botapp", "shared-memory.md");
     const [settings, executor, memory, instructions, adoption] = await Promise.all([
       getSettings(),
       resolvedExecutorForInstructions(),
-      readSnapshot({ botDir: bot.dataDir, sharedFile: path.join(botsRoot, ".botapp", "shared-memory.md") }),
+      readSnapshot({ botDir: bot.dataDir, sharedFile: sharedPath }),
       readAdoptedInstructions(bot.dataDir),
       readAdopted(botsRoot).then((entries) => entries.find((entry) => entry.slug === bot.slug)),
     ]);
-    const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions });
+    const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions, sharedMemoryPath: sharedPath });
     const files: Array<{ file: string; content: string }> = [];
     for (const name of [CLAUDE_FILE, CODEX_FILE]) {
       const entry = adoption?.files.find((file) => file.path === name);
@@ -771,7 +779,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         for (const bot of bots) {
           try {
             await reconcileOwnerLocksOnDisk(bot.dataDir, "memory/MEMORY.md", bot.slug).catch(() => {});
-            const snapshot = await readSnapshot({ botDir: bot.dataDir, sharedFile: sharedMemoryFile });
+            const botSharedFile = deps.resolveSharedMemoryFile
+              ? await deps.resolveSharedMemoryFile(bot.slug)
+              : sharedMemoryFile;
+            const snapshot = await readSnapshot({ botDir: bot.dataDir, sharedFile: botSharedFile });
             // Standing instructions change the room left for memory, even if memory itself didn't change.
             const agents = await readTextIfExists(path.join(bot.workspaceRoot, bot.adopted ? CODEX_FILE : "AGENTS.md"));
             const parts = splitManaged(agents);

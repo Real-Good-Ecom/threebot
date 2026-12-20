@@ -32,6 +32,13 @@ export interface DeniedHttpApi {
   reason: string;
 }
 
+/** Space-scoped T3 visibility limits for non-admin callers when Team Spaces are active. */
+export interface TeamWsSpaceScope {
+  active: boolean;
+  threadIds: ReadonlySet<string>;
+  projectIds: ReadonlySet<string>;
+}
+
 /**
  * Effect-RPC framing control tags scoped strictly to the caller's own WebSocket connection
  * (keepalive, stream backpressure ack, and canceling this connection's own subscription stream).
@@ -122,12 +129,17 @@ function makeEffectExitFailure(requestId: string, message: string): string {
 }
 
 function checkRequestFrame(msg: Record<string, unknown>, user: TeamUser): DeniedWsRpc | null {
-  const tag = typeof msg.tag === "string" ? msg.tag.trim() : "";
+  const rawTag = typeof msg.tag === "string" ? msg.tag : "";
+  const tag = rawTag.trim();
   const payload = isRecord(msg.payload) ? msg.payload : null;
   const commandType = typeof payload?.type === "string" ? payload.type.trim() : undefined;
+  const rawId = msg.id !== undefined && msg.id !== null ? String(msg.id) : "";
 
-  if (!tag) {
-    return { tag: "<missing>", reason: "Malformed RPC request." };
+  if (!tag || rawTag !== tag) {
+    return { tag: tag || "<missing>", reason: "Malformed RPC request." };
+  }
+  if (!rawId.trim()) {
+    return { tag, reason: "Malformed RPC request id." };
   }
 
   if (user.role === "viewer") {
@@ -245,6 +257,7 @@ export async function evaluateT3WsFrameLive(
   options: {
     resolveThreadRuntimeMode?: (threadId: string) => Promise<string | null>;
     safeCreatedThreads?: Set<string>;
+    spaceScope?: TeamWsSpaceScope | null;
   } = {},
 ): Promise<WsGuardResult> {
   if (!teamMode || user.role === "admin") {
@@ -267,6 +280,12 @@ export async function evaluateT3WsFrameLive(
   const allowed: unknown[] = [];
   const rejections: string[] = [];
   const denied: DeniedWsRpc[] = [];
+  const scope = options.spaceScope?.active ? options.spaceScope : null;
+
+  const isThreadInScope = (threadId: string): boolean => {
+    if (!scope) return true;
+    return scope.threadIds.has(threadId) || Boolean(options.safeCreatedThreads?.has(threadId));
+  };
 
   for (const frame of frames) {
     if (!isRecord(frame)) {
@@ -290,7 +309,57 @@ export async function evaluateT3WsFrameLive(
       continue;
     }
 
-    if (user.role === "member" && frame.tag === "orchestration.dispatchCommand" && isRecord(frame.payload)) {
+    // Space-level thread & project isolation for non-admin callers when Spaces are configured.
+    if (scope) {
+      const tag = typeof frame.tag === "string" ? frame.tag.trim() : "";
+      const payload = isRecord(frame.payload) ? frame.payload : {};
+      let spaceDenial: DeniedWsRpc | null = null;
+      if (tag === "scheduledTasks.list" || tag === "preview.status" || tag === "server.getUsageSummary") {
+        spaceDenial = { tag, reason: "Global cross-Space RPCs are restricted to admins when Team Spaces are active." };
+      } else if (tag === "assets.createUrl") {
+        const resource = isRecord(payload.resource) ? payload.resource : null;
+        const targetThreadId = typeof resource?.threadId === "string" ? resource.threadId.trim() : "";
+        if (!targetThreadId || !isThreadInScope(targetThreadId)) {
+          spaceDenial = { tag, reason: "You do not have access to assets in this thread's Space." };
+        }
+      } else if (tag === "orchestration.getThreadProjection" || tag === "orchestration.subscribeThread" || tag === "threadHandoff.options") {
+        const targetThreadId = typeof payload.threadId === "string" ? payload.threadId.trim() : "";
+        if (!targetThreadId || !isThreadInScope(targetThreadId)) {
+          spaceDenial = { tag, reason: "You do not have access to this thread's Space." };
+        }
+      } else if (tag === "attachments.createUploadUrl") {
+        const targetThreadId = typeof payload.threadId === "string" ? payload.threadId.trim() : "";
+        const targetProjectId = typeof payload.projectId === "string" ? payload.projectId.trim() : "";
+        const hasTarget = Boolean(targetThreadId || targetProjectId);
+        const threadOk = !targetThreadId || isThreadInScope(targetThreadId);
+        const projectOk = !targetProjectId || scope.projectIds.has(targetProjectId);
+        if (!hasTarget || !threadOk || !projectOk) {
+          spaceDenial = { tag, reason: "You do not have access to upload attachments in this Space." };
+        }
+      } else if (tag === "orchestration.dispatchCommand") {
+        const commandType = typeof payload.type === "string" ? payload.type.trim() : "";
+        if (commandType === "thread.create") {
+          const targetProjectId = typeof payload.projectId === "string" ? payload.projectId.trim() : "";
+          if (!targetProjectId || !scope.projectIds.has(targetProjectId)) {
+            spaceDenial = { tag, commandType, reason: "You do not have access to create threads in this Space." };
+          }
+        } else {
+          const rawTarget = commandType === "thread.fork" ? payload.sourceThreadId : payload.threadId;
+          const targetThreadId = typeof rawTarget === "string" ? rawTarget.trim() : "";
+          if (!targetThreadId || !isThreadInScope(targetThreadId)) {
+            spaceDenial = { tag, commandType, reason: "You do not have access to this thread's Space." };
+          }
+        }
+      }
+      if (spaceDenial) {
+        denied.push(spaceDenial);
+        const id = frame.id !== undefined && frame.id !== null ? String(frame.id) : null;
+        if (id) rejections.push(makeEffectExitFailure(id, spaceDenial.reason));
+        continue;
+      }
+    }
+
+    if (user.role === "member" && typeof frame.tag === "string" && frame.tag.trim() === "orchestration.dispatchCommand" && isRecord(frame.payload)) {
       const commandType = typeof frame.payload.type === "string" ? frame.payload.type.trim() : "";
       if (commandType === "thread.create") {
         const createdId = typeof frame.payload.threadId === "string" ? frame.payload.threadId.trim() : "";
@@ -337,6 +406,168 @@ export async function evaluateT3WsFrameLive(
     ? rawText
     : JSON.stringify(isBatch ? allowed : allowed[0]);
   return { forward, rejections, denied };
+}
+
+/** Subscription tags whose downstream `Chunk` payloads are tracked and Space-filtered for scoped non-admins. */
+export const SPACE_FILTERED_STREAM_TAGS = new Set([
+  "orchestration.subscribeShell",
+  "orchestration.subscribeThread",
+  "orchestration.subscribe",
+  "scheduledTasks.subscribe",
+]);
+
+/** Sentinel recorded on `Interrupt` so any late-flushed chunks for that requestId are dropped fail-closed. */
+export const INTERRUPTED_STREAM_SENTINEL = "__interrupted__";
+
+/**
+ * Filter an upstream T3 -> client WebSocket frame for a Space-scoped non-admin user so projects,
+ * threads, domain events, and routines belonging to foreign Spaces never reach their browser.
+ */
+export function filterT3UpstreamWsFrame(
+  rawText: string,
+  spaceScope: TeamWsSpaceScope | null | undefined,
+  trackedStreams: ReadonlyMap<string, string>,
+  safeCreatedThreads?: ReadonlySet<string>,
+): string | null {
+  if (!spaceScope?.active) return rawText;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    // Fail-closed: never forward unparseable upstream frames to a Space-scoped non-admin.
+    return null;
+  }
+
+  const threadAllowed = (threadId: unknown): boolean => {
+    const tid = typeof threadId === "string" ? threadId.trim() : "";
+    return Boolean(tid && (spaceScope.threadIds.has(tid) || safeCreatedThreads?.has(tid)));
+  };
+
+  const projectAllowed = (projectId: unknown): boolean => {
+    const pid = typeof projectId === "string" ? projectId.trim() : "";
+    return Boolean(pid && spaceScope.projectIds.has(pid));
+  };
+
+  const filterShellSnapshot = (snap: Record<string, unknown>): Record<string, unknown> => {
+    const next: Record<string, unknown> = { ...snap };
+    if (Array.isArray(snap.projects)) {
+      next.projects = snap.projects.filter((p) => isRecord(p) && projectAllowed(p.id));
+    }
+    if (Array.isArray(snap.threads)) {
+      next.threads = snap.threads.filter((t) => isRecord(t) && threadAllowed(t.id));
+    }
+    if (Array.isArray(snap.archivedThreads)) {
+      next.archivedThreads = snap.archivedThreads.filter((t) => isRecord(t) && threadAllowed(t.id));
+    }
+    return next;
+  };
+
+  const filterValue = (tag: string, value: unknown): { keep: boolean; value: unknown } => {
+    if (!isRecord(value)) return { keep: false, value };
+    if (tag === "orchestration.subscribeShell") {
+      const kind = typeof value.kind === "string" ? value.kind : undefined;
+      if (kind === "snapshot") {
+        const next = filterShellSnapshot(value);
+        if (isRecord(value.snapshot)) next.snapshot = filterShellSnapshot(value.snapshot);
+        return { keep: true, value: next };
+      }
+      if (kind === "thread.updated") {
+        const thread = isRecord(value.thread) ? value.thread : null;
+        return thread && threadAllowed(thread.id) ? { keep: true, value } : { keep: false, value };
+      }
+      if (kind === "project.updated") {
+        const project = isRecord(value.project) ? value.project : null;
+        return project && projectAllowed(project.id) ? { keep: true, value } : { keep: false, value };
+      }
+      if (kind === "thread.removed") {
+        return threadAllowed(value.threadId) ? { keep: true, value } : { keep: false, value };
+      }
+      if (kind === "project.removed") {
+        return projectAllowed(value.projectId) ? { keep: true, value } : { keep: false, value };
+      }
+      if (kind !== undefined) {
+        // Unknown / future shell event kinds fail closed so foreign metadata can never leak.
+        return { keep: false, value };
+      }
+      // Legacy / flat snapshot without explicit `kind`: filter arrays if present, else fail closed.
+      if (Array.isArray(value.projects) || Array.isArray(value.threads) || Array.isArray(value.archivedThreads) || isRecord(value.snapshot)) {
+        const next = filterShellSnapshot(value);
+        if (isRecord(value.snapshot)) next.snapshot = filterShellSnapshot(value.snapshot);
+        return { keep: true, value: next };
+      }
+      return { keep: false, value };
+    }
+    if (tag === "scheduledTasks.subscribe") {
+      if (Array.isArray(value.tasks)) {
+        return {
+          keep: true,
+          value: {
+            ...value,
+            tasks: value.tasks.filter((task) => {
+              if (!isRecord(task)) return false;
+              if (typeof task.threadId === "string" && task.threadId.trim()) return threadAllowed(task.threadId);
+              return projectAllowed(task.projectId);
+            }),
+          },
+        };
+      }
+      return { keep: false, value };
+    }
+    if (tag === "orchestration.subscribe") {
+      const payload = isRecord(value.payload) ? value.payload : value;
+      const nestedThread = isRecord(payload.thread) ? payload.thread : isRecord(value.thread) ? value.thread : null;
+      const nestedProject = isRecord(payload.project) ? payload.project : isRecord(value.project) ? value.project : null;
+      const tid = typeof payload.threadId === "string" ? payload.threadId : typeof value.threadId === "string" ? value.threadId : typeof nestedThread?.id === "string" ? nestedThread.id : null;
+      const pid = typeof payload.projectId === "string" ? payload.projectId : typeof value.projectId === "string" ? value.projectId : typeof nestedProject?.id === "string" ? nestedProject.id : null;
+      if (tid) return { keep: threadAllowed(tid), value };
+      if (pid) return { keep: projectAllowed(pid), value };
+      // Fail closed on domain events with no recognizable in-scope thread/project.
+      return { keep: false, value };
+    }
+    if (tag === "orchestration.subscribeThread") {
+      // Request was already gated to an in-scope threadId; still verify any threadId stamped on chunks.
+      const payload = isRecord(value.payload) ? value.payload : value;
+      const nestedThread = isRecord(payload.thread) ? payload.thread : isRecord(value.thread) ? value.thread : null;
+      const tid = typeof payload.threadId === "string" ? payload.threadId : typeof value.threadId === "string" ? value.threadId : typeof nestedThread?.id === "string" ? nestedThread.id : null;
+      if (tid) return { keep: threadAllowed(tid), value };
+      return { keep: true, value };
+    }
+    return { keep: false, value };
+  };
+
+  const isBatch = Array.isArray(parsed);
+  const frames: unknown[] = isBatch ? (parsed as unknown[]) : [parsed];
+  const out: unknown[] = [];
+  let changed = false;
+
+  for (const frame of frames) {
+    if (!isRecord(frame) || frame._tag !== "Chunk") {
+      out.push(frame);
+      continue;
+    }
+    const reqId = frame.requestId !== undefined && frame.requestId !== null ? String(frame.requestId).trim() : "";
+    const tag = reqId ? trackedStreams.get(reqId) : undefined;
+    // Fail-closed: drop any Chunk with an untracked, unknown, or interrupted requestId.
+    if (!tag || tag === INTERRUPTED_STREAM_SENTINEL || !SPACE_FILTERED_STREAM_TAGS.has(tag) || !Array.isArray(frame.values)) {
+      changed = true;
+      continue;
+    }
+    const filteredValues: unknown[] = [];
+    for (const val of frame.values) {
+      const res = filterValue(tag, val);
+      if (res.keep) filteredValues.push(res.value);
+      if (!res.keep || res.value !== val) changed = true;
+    }
+    if (filteredValues.length > 0) {
+      out.push({ ...frame, values: filteredValues });
+    } else {
+      changed = true;
+    }
+  }
+
+  if (out.length === 0) return null;
+  if (!changed) return rawText;
+  return JSON.stringify(isBatch ? out : out[0]);
 }
 
 const T3_THREAD_HISTORY_RE = /^\/api\/orchestration\/threads\/[^/]+\/history$/;

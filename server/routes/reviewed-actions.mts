@@ -6,13 +6,15 @@ import { canApprove, canSend, toTurnSender, type TeamUser } from "../team-auth.m
 import type { ExtraTools } from "../vault-mcp.mts";
 import { createRouter, type RouteContext, type SendFn } from "./router.mts";
 
-export function createReviewRoutes({ actions, send, readBody, requireJson, teamMode = false, resolveUser, recordAudit }: {
+export function createReviewRoutes({ actions, send, readBody, requireJson, teamMode = false, resolveUser, resolveAllowedThreadIds, recordAudit }: {
   actions: ReviewedActions;
   send: SendFn;
   readBody: (req: IncomingMessage, limit: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
   teamMode?: boolean;
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  /** Optional Team Space thread scope for non-admins: `null` means unrestricted. */
+  resolveAllowedThreadIds?: (req: IncomingMessage) => Promise<ReadonlySet<string> | null>;
   recordAudit?: (entry: AuditInput) => void;
 }) {
   const router = createRouter();
@@ -32,13 +34,28 @@ export function createReviewRoutes({ actions, send, readBody, requireJson, teamM
     }
   };
   const route = (handler: (source: Conversation, context: RouteContext) => unknown) => async (ctx: RouteContext) => {
-    const { url, res } = ctx;
+    const { req, url, res } = ctx;
     const threadId = url.searchParams.get("threadId"), environmentId = url.searchParams.get("environmentId") || "local";
     if (!threadId?.trim() || threadId.length > 512 || environmentId.length > 512) return send(res, 400, { error: "Missing conversation." }, headers);
+    if (teamMode && resolveAllowedThreadIds) {
+      const allowed = await resolveAllowedThreadIds(req);
+      if (allowed && !allowed.has(threadId)) {
+        return send(res, 403, { error: "You do not have access to this thread's Space." }, headers);
+      }
+    }
     return answer(ctx, () => handler({ threadId, environmentId }, ctx));
   };
   router.get("/api/reviewed-actions", route(source => actions.list(source)));
-  router.get("/api/reviewed-actions/pending", ctx => answer(ctx, () => ({ drafts: actions.proposals() })));
+  router.get("/api/reviewed-actions/pending", ctx => answer(ctx, async () => {
+    const all = actions.proposals();
+    if (teamMode && resolveAllowedThreadIds) {
+      const allowed = await resolveAllowedThreadIds(ctx.req);
+      if (allowed) {
+        return { drafts: all.filter((draft) => allowed.has(draft.source.threadId)) };
+      }
+    }
+    return { drafts: all };
+  }));
   router.post("/api/reviewed-actions", route(async (source, { req }) => {
     const caller = resolveUser ? await resolveUser(req) : null;
     if (teamMode && (!caller || !canSend(caller))) {
@@ -79,7 +96,10 @@ export function createReviewRoutes({ actions, send, readBody, requireJson, teamM
 }
 
 /** Bots may propose a message in their own conversation. Editing, sending and declining belong to the owner. */
-export function reviewTools(actions: ReviewedActions): ExtraTools {
+export function reviewTools(
+  actions: ReviewedActions,
+  options: { canInteract?: (fromSlug: string, toSlug: string) => Promise<{ allowed: boolean; reason?: string }> | { allowed: boolean; reason?: string } } = {},
+): ExtraTools {
   const tool = {
     name: "threebot_propose_message",
     description: "Prepare one editable draft in your main Threebot chat for owner review. This tool cannot send. Use it when asked for a draft or review before sending. Wait for the owner's decision and do not send a second copy.",
@@ -104,8 +124,15 @@ export function reviewTools(actions: ReviewedActions): ExtraTools {
       if (auth.botSlug !== owner.slug || source.threadId !== args.threadId) throw new Error("Use your main conversation.");
       let input = args;
       if (args.kind === "bot") {
-        if (args.to === owner.slug) throw new Error("A draft can't go to your own chat. Choose another Bot's slug.");
-        const to = await actions.target(String(args.to ?? "")).catch(() => null);
+        const targetSlug = String(args.to ?? "").trim();
+        if (targetSlug === owner.slug) throw new Error("A draft can't go to your own chat. Choose another Bot's slug.");
+        if (options.canInteract && targetSlug) {
+          const verdict = await options.canInteract(owner.slug, targetSlug);
+          if (!verdict.allowed) {
+            throw new Error(verdict.reason ?? "Cross-space message draft blocked by Space isolation policy.");
+          }
+        }
+        const to = await actions.target(targetSlug).catch(() => null);
         if (!to) throw new Error("No visible Bot has that slug, or it has no main chat yet. Check the Bots' .bot/bot.json files.");
         input = { ...args, to };
       }

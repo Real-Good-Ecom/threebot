@@ -9,6 +9,7 @@ import { createRoomRoutes } from "../rooms-routes.mts";
 import type { LaunchDefaults } from "../rooms-threads.mts";
 import type { RoomsStore } from "../rooms.mts";
 import type { TeamConfig, TeamUser } from "../team-auth.mts";
+import type { TeamSpace } from "../team-spaces.mts";
 import type { SendFn } from "./router.mts";
 
 /** Native Bots can always join Rooms; adopted project Bots opt in via `allowInRooms: true`. */
@@ -29,6 +30,7 @@ export function createGatewayRooms({
   teamMode = false,
   teamConfig,
   resolveUser,
+  getSpaces,
   send,
   readBody,
   requireJson,
@@ -47,6 +49,7 @@ export function createGatewayRooms({
   teamMode?: boolean;
   teamConfig?: TeamConfig;
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null> | TeamUser | null;
+  getSpaces?: () => Promise<TeamSpace[]>;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
@@ -107,6 +110,7 @@ export function createGatewayRooms({
     teamMode,
     teamConfig,
     resolveUser,
+    getSpaces,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,
     requireJson,

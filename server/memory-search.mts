@@ -349,7 +349,7 @@ async function noteFiles(dir: string, root: string, depth: number, found: string
 }
 
 /** The files a scope reads, in a fixed order so equal scores tie deterministically. */
-async function candidatesOf({ botDir, sharedFile, scope, displayPrefix }: { botDir: string; sharedFile: string; scope: MemorySearchScope; displayPrefix: string }): Promise<{ candidates: Candidate[]; truncated: boolean }> {
+async function candidatesOf({ botDir, sharedFile, scope, displayPrefix, sharedDisplayPath }: { botDir: string; sharedFile: string | null; scope: MemorySearchScope; displayPrefix: string; sharedDisplayPath: string }): Promise<{ candidates: Candidate[]; truncated: boolean }> {
   const candidates: Candidate[] = [];
   let truncated = false;
   if (scope !== "shared") {
@@ -371,11 +371,11 @@ async function candidatesOf({ botDir, sharedFile, scope, displayPrefix }: { botD
       }
     }
   }
-  if (scope === "all" || scope === "shared") {
-    // Both `.botapp` and `shared-memory.md` must be real, non-symlink entries in their parent directory.
+  if (sharedFile && (scope === "all" || scope === "shared")) {
+    // Both `.botapp` (or Space dir) and `shared-memory.md` must be real, non-symlink entries in their parent directory.
     const root = await realOwnDir(path.dirname(sharedFile));
     if (root) {
-      candidates.push({ source: "shared", path: ".botapp/shared-memory.md", fileHint: "shared", file: path.join(root, path.basename(sharedFile)), root });
+      candidates.push({ source: "shared", path: sharedDisplayPath, fileHint: "shared", file: path.join(root, path.basename(sharedFile)), root });
     }
   }
   return { candidates, truncated };
@@ -393,13 +393,15 @@ export async function searchBotMemory({
   scope = "all",
   limit = MEMORY_SEARCH_DEFAULT_LIMIT,
   displayPrefix = "memory",
+  sharedDisplayPath = ".botapp/shared-memory.md",
 }: {
   botDir: string;
-  sharedFile: string;
+  sharedFile: string | null;
   query: unknown;
   scope?: unknown;
   limit?: unknown;
   displayPrefix?: string;
+  sharedDisplayPath?: string;
 }): Promise<MemorySearchResult> {
   if (typeof query !== "string" || !query.trim()) throw new Error("query is required: what to look for in memory.");
   const trimmed = query.trim();
@@ -414,7 +416,7 @@ export async function searchBotMemory({
   // A query with no word or number in it (only punctuation) would have nothing to match.
   if (parsed.terms.length === 0) throw new Error("query must contain at least one word or number.");
   const picked = scope as MemorySearchScope;
-  const { candidates, truncated: capped } = await candidatesOf({ botDir, sharedFile, scope: picked, displayPrefix });
+  const { candidates, truncated: capped } = await candidatesOf({ botDir, sharedFile, scope: picked, displayPrefix, sharedDisplayPath });
   const hits: MemorySearchHit[] = [];
   const seenFiles = new Set<string>();
   let searchedFiles = 0;

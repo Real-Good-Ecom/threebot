@@ -56,6 +56,12 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const t = useT();
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
+  const teamSpaces = useApp((s) => s.teamSpaces);
+  const activeSpaceId = useApp((s) => s.activeSpaceId);
+  const activeSpace = useMemo(
+    () => (activeSpaceId ? teamSpaces.find((space) => space.id === activeSpaceId) ?? null : null),
+    [teamSpaces, activeSpaceId],
+  );
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
@@ -138,7 +144,10 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   }, [wide]);
 
   const { pinned, groups, hidden } = useMemo(() => {
-    const all = Object.values(bots).sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
+    const spaceBotSet = activeSpace ? new Set(activeSpace.bots) : null;
+    const all = Object.values(bots)
+      .filter((b) => !spaceBotSet || spaceBotSet.has(b.slug))
+      .sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
     const off = (b: Bot) => b.hidden || archivedInT3(b, projects);
     const visible = all.filter((b) => !off(b));
     const pinned = visible.filter(isPinnedBot).sort(comparePinnedBots);
@@ -151,7 +160,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     return { pinned, groups, hidden: all.filter(off) };
     // threads and previews affect ordering
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bots, threads, previews, settings?.sections, projects]);
+  }, [bots, threads, previews, settings?.sections, projects, activeSpace]);
 
   // The native roster offers a way back to a waiting chat that has scrolled out of view.
   const measureAttention = () => {
@@ -385,6 +394,37 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {!wide && <WorkRow current={page === "work"} />}
         {projectsOn && !wide && <ProjectsRow current={page === "projects"} />}
+        {teamSpaces.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-1 px-1.5 pt-1" role="tablist" aria-label="Spaces" data-space-switcher="">
+            {teamSpaces.length > 1 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSpaceId === null}
+                onClick={() => useApp.setState({ activeSpaceId: null })}
+                className={clsx("rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors", activeSpaceId === null ? "bg-active font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg")}
+              >
+                All
+              </button>
+            )}
+            {teamSpaces.map((space) => {
+              const selectedSpace = activeSpaceId === space.id || (teamSpaces.length === 1 && activeSpaceId === null);
+              return (
+                <button
+                  key={space.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedSpace}
+                  onClick={() => useApp.setState({ activeSpaceId: activeSpaceId === space.id ? null : space.id })}
+                  className={clsx("max-w-[140px] truncate rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors", selectedSpace ? "bg-active font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg")}
+                  title={space.description || space.name}
+                >
+                  {space.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {pinned.length > 0 && (
           <div {...dropProps("pinned", { pinned: true })} className={clsx("pinned-bots flex flex-wrap gap-1 rounded-[10px] px-1 pt-1 pb-3", dropZone === "pinned" && "bg-hover")}>
             {pinned.map((b) => {
