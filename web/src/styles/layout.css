@@ -154,20 +154,40 @@ input.settings-input { height: 34px; }
 .usage-page { max-width: 760px; }
 .usage-label { color: var(--fg-muted); font-size: 14px; margin: 22px 2px 10px; }
 .usage-panel .usage-label:first-child { margin-top: 0; }
+.usage-section-title { font-size: 17px; font-weight: 600; margin: 22px 2px 4px; }
+.usage-panel .usage-section-title:first-child { margin-top: 0; }
+.usage-section-sub { color: var(--fg-muted); font-size: 13px; margin: 0 2px 10px; }
 .usage-cards { display: grid; gap: 12px; }
 .usage-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 18px; padding: 18px; }
 .usage-card h3 { font-size: 15px; font-weight: 450; margin: 0 0 12px; }
-.usage-prov { display: grid; grid-template-columns: 26px 150px minmax(0, 1fr) 44px; gap: 12px; align-items: center; padding: 9px 0; }
+.usage-provider-groups { display: grid; gap: 12px; }
+.usage-group-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin: 0 0 12px; }
+.usage-group-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font: inherit; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
+.usage-group-chevron { flex: none; font-size: 11px; color: var(--fg-muted); }
+.usage-group-summary { color: var(--fg-muted); font-size: 12.5px; font-weight: 400; }
+.usage-provider-accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 4px 24px; }
+.usage-provider-accounts[hidden] { display: none; }
+.usage-provider-account { min-width: 0; padding: 9px 0; }
+.usage-account-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.usage-account-who { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; }
+.usage-account-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.usage-account-updated { color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
+.usage-account-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 6px; color: var(--fg-muted); font-size: 12.5px; }
+.usage-account-note:empty { display: none; }
+.usage-prov-row { padding: 9px 0; }
+.usage-prov-row + .usage-prov-row { border-top: 1px solid var(--border); }
+.usage-line-window-name { overflow-wrap: anywhere; }
+.usage-prov { display: grid; grid-template-columns: 26px minmax(0, 1.2fr) minmax(0, 1fr) 44px; gap: 12px; align-items: center; padding: 9px 0; }
 .usage-prov + .usage-prov { border-top: 1px solid var(--border); }
-.usage-tile { width: 26px; height: 26px; border-radius: 7px; background: var(--bg-active); display: grid; place-items: center; color: var(--fg); }
+.usage-tile { width: 26px; height: 26px; flex: none; border-radius: 7px; background: var(--bg-active); display: grid; place-items: center; color: var(--fg); }
 .usage-who { min-width: 0; }
-.usage-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-name { font-size: 14px; overflow-wrap: anywhere; }
 .usage-pct { text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
 .usage-bar { height: 4px; background: var(--bg-active); border-radius: 2px; overflow: hidden; }
-.usage-bar i { display: block; height: 100%; min-width: 3px; border-radius: 2px; background: var(--accent); }
+.usage-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 .usage-bar-warn i { background: var(--usage-warn); }
-.usage-reset { color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.usage-reset { color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
+.usage-name-text { min-width: 0; overflow-wrap: anywhere; }
 /* Settings → Models quota rows: the account and window wrap instead of truncating, and the usage details take their own line above the meter when they don't fit beside them. */
 .usage-line-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; row-gap: 2px; font-size: 13px; line-height: 18px; }
 .usage-line-who { display: flex; flex: 1 1 auto; align-items: baseline; gap: 6px; min-width: 0; font-weight: 500; }

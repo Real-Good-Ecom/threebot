@@ -748,9 +748,11 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       const dash = await req("/api/usage/dashboard?lab=claude&days=7");
       assert.equal(dash.status, 200);
       assert.equal(dash.json.activeLab, "anthropic");
-      assert.equal(dash.json.view.hasLimit, true);
-      assert.equal(dash.json.view.limitPercent, 36);
+      assert.equal(dash.json.view.hasLimit, false);
+      assert.equal(dash.json.view.limitPercent, null);
       assert.equal(dash.json.view.costUsd, 1.5);
+      assert.equal(dash.json.providers?.[0]?.id, "claude-main");
+      assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 36);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();
@@ -1184,9 +1186,12 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       // 9. Wave 4I Usage Dashboard using t3Ext.usageLimits() + server.getUsageSummary
       const dash = await req("/api/usage/dashboard?lab=all&days=7");
       assert.equal(dash.status, 200);
-      assert.equal(dash.json.view.hasLimit, true);
-      assert.equal(dash.json.view.limitPercent, 45);
+      assert.equal(dash.json.view.hasLimit, false);
+      assert.equal(dash.json.view.limitPercent, null);
       assert.equal(dash.json.view.costUsd, 3.25);
+      assert.equal(dash.json.providers?.[0]?.id, "claude-work");
+      assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 45);
+      assert.equal(dash.json.providers?.[0]?.resetCredits, 2);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();

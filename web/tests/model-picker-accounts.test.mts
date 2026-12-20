@@ -210,6 +210,28 @@ const claudeAccounts = (count: number) =>
     models: claudeModels,
   }));
 
+const antigravityModels = [
+  { slug: "gemini-neon", name: "Gemini Neon" },
+  { slug: "gemini-carbon", name: "Gemini Carbon" },
+];
+
+const futureIso = (ms: number) => new Date(Date.now() + ms).toISOString();
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+function antigravityProvider(windows: unknown[]) {
+  return {
+    instanceId: "antigravity-cristian",
+    driver: "antigravity",
+    displayName: "Antigravity",
+    enabled: true,
+    status: "ready",
+    auth: { status: "authenticated", email: "user@example.com" },
+    models: antigravityModels,
+    usageLimits: { windows },
+  };
+}
+
 async function openPickerStrip(
   providers: ReturnType<typeof claudeAccounts>,
   onChange: (selection: unknown) => void = () => {},
@@ -306,7 +328,7 @@ test("buildProviderAccountMeta differentiates sibling accounts with parenthetica
   assert.equal(modelDisplayName({ instanceId: "claude-personal", model: "claude-opus-5-5" }, [parenthetical[0]]), "Opus 5.5");
 });
 
-test("summarizeAccountQuota reports truthful remaining % and reset, picks bottleneck general window, and never fabricates or cross-contaminates quotas", () => {
+test("summarizeAccountQuota reports truthful remaining % and reset, picks the lowest-remaining window, and never fabricates or cross-contaminates quotas", () => {
   const now = Date.parse("2026-12-13T04:00:00Z");
   const limits = parseProviderUsageLimits({
     providers: [
@@ -339,8 +361,13 @@ test("summarizeAccountQuota reports truthful remaining % and reset, picks bottle
   assert.equal(personal.primary.remainingPercent, 15);
   assert.equal(personal.primary.warning, true);
   assert.equal(personal.primary.exhausted, false);
+  assert.equal(personal.primary.level, "low");
+  assert.equal(personal.primary.stale, false);
+  assert.equal(personal.primary.isSubOnePercent, false);
+  assert.equal(personal.primary.fillPercent, 15);
   assert.equal(personal.primary.resetMs, 2.5 * 3_600_000);
   assert.equal(personal.windows.length, 2);
+  assert.equal(personal.windows[0]?.id, "5h", "primary is listed first");
 
   // The account picker and Settings must agree even if only a fraction of a percent remains.
   const limit = limits.find((l) => l.id === "claude-personal")!;
@@ -358,6 +385,69 @@ test("summarizeAccountQuota reports truthful remaining % and reset, picks bottle
   assert.equal(map.get("claude-unreported"), undefined);
   assert.equal(map.get("claude-work"), undefined);
   assert.equal(summarizeAccountQuota(null, now), null);
+});
+
+test("summarizeAccountQuota picks a partial lowest window by name, flags sub-one-percent without exhaustion, and prefers live windows over stale", () => {
+  const now = Date.parse("2026-12-13T04:00:00Z");
+  const limitWith = (windows: unknown[]) =>
+    parseProviderUsageLimits({
+      providers: [{
+        instanceId: "antigravity-cristian",
+        driver: "antigravity",
+        displayName: "Antigravity",
+        enabled: true,
+        usageLimits: { windows },
+      }],
+    })[0]!;
+
+  // A partial-scope window is a valid bottleneck: no "·" heuristic may demote it.
+  const partial = summarizeAccountQuota(limitWith([
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 20, resetsAt: "2026-12-20T00:00:00Z" },
+    { id: "claude-gpt-weekly", label: "Claude and GPT weekly", kind: "weekly", usedPercent: 81, resetsAt: "2026-12-16T00:00:00Z" },
+  ]), now)!;
+  assert.equal(partial.primary.label, "Claude and GPT weekly");
+  assert.equal(partial.primary.remainingPercent, 19);
+  assert.equal(partial.primary.level, "low");
+  assert.equal(partial.primary.warning, true);
+  assert.equal(partial.primary.stale, false);
+  assert.equal(partial.primary.isSubOnePercent, false);
+  assert.equal(partial.primary.fillPercent, 19);
+  assert.equal(partial.primary.exhausted, false);
+  assert.equal(partial.windows[0]?.id, "claude-gpt-weekly");
+  assert.equal(partial.windows.length, 2);
+
+  // 99.6% used leaves a positive remainder under 1%: sub-one, low, but never exhausted.
+  const subOne = summarizeAccountQuota(limitWith([
+    { id: "session", label: "Session", kind: "session", usedPercent: 99.6, resetsAt: "2026-12-13T09:00:00Z" },
+  ]), now)!;
+  assert.equal(subOne.primary.remainingPercent, 1);
+  assert.equal(subOne.primary.isSubOnePercent, true);
+  assert.equal(subOne.primary.level, "low");
+  assert.equal(subOne.primary.warning, true);
+  assert.equal(subOne.primary.exhausted, false);
+  assert.equal(subOne.primary.fillPercent, 3);
+
+  // A live window outranks a stale fully-used one, and the stale one is not exhausted/warning.
+  const liveVsStale = summarizeAccountQuota(limitWith([
+    { id: "live", label: "Weekly", kind: "weekly", usedPercent: 50, resetsAt: "2026-12-20T00:00:00Z" },
+    { id: "stale", label: "Session", kind: "session", usedPercent: 100, resetsAt: "2026-12-13T03:00:00Z" },
+  ]), now)!;
+  assert.equal(liveVsStale.primary.id, "live");
+  const stale = liveVsStale.windows.find((win) => win.id === "stale")!;
+  assert.equal(stale.stale, true);
+  assert.equal(stale.exhausted, false);
+  assert.equal(stale.warning, false);
+  assert.equal(stale.level, "exhausted");
+  assert.equal(stale.remainingPercent, 0);
+  assert.equal(stale.fillPercent, 0);
+
+  // Fully used and still current: exhausted at 0% left.
+  const exhausted = summarizeAccountQuota(limitWith([
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 100, resetsAt: "2026-12-20T00:00:00Z" },
+  ]), now)!;
+  assert.equal(exhausted.primary.exhausted, true);
+  assert.equal(exhausted.primary.level, "exhausted");
+  assert.equal(exhausted.primary.stale, false);
 });
 
 test("resolvePickerProviders orders ready first, keeps sign-in/unavailable accounts visible, and preserves a disabled selected account", () => {
@@ -468,6 +558,251 @@ test("ModelPicker differentiates same-model accounts, shows real quota remaining
   const crossAccountRows = [...document.querySelectorAll(".model-row")];
   assert.equal(crossAccountRows.length, 2);
   assert.ok(crossAccountRows.every((row) => row.getAttribute("data-instance-id") === "claude-work"));
+});
+
+test("ModelPicker strip explains the tab pill's lowest window and inline Show all limits collapses on tab change", async () => {
+  const antigravity = antigravityProvider([
+    { id: "session", label: "Session", kind: "session", usedPercent: 8, resetsAt: futureIso(77 * 60_000) },
+    { id: "claude-gpt-session", label: "Claude and GPT session", kind: "session", usedPercent: 0, resetsAt: futureIso(2 * HOUR) },
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 44, resetsAt: futureIso(4 * DAY + 15 * HOUR) },
+    { id: "claude-gpt-weekly", label: "Claude and GPT weekly", kind: "weekly", usedPercent: 0, resetsAt: futureIso(6 * DAY) },
+  ]);
+  const codex = {
+    instanceId: "codex-main",
+    driver: "codex",
+    displayName: "Codex",
+    enabled: true,
+    status: "ready",
+    accountEmail: "codex@example.com",
+    models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+    usageLimits: {
+      checkedAt: new Date(Date.now() - 60_000).toISOString(),
+      windows: [
+        { id: "session", label: "Session", kind: "session", usedPercent: 12, resetsAt: futureIso(2 * HOUR) },
+        { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 25, resetsAt: futureIso(5 * DAY) },
+      ],
+    },
+  };
+  useApp.setState({ allProviders: [antigravity, codex], providers: [antigravity, codex] });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "antigravity-cristian", model: "gemini-neon" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  // Tab pill and compact strip name the same lowest window: Weekly at 56% left.
+  const tab = document.querySelector('[data-provider-tab="antigravity-cristian"]')!;
+  assert.match(tab.textContent ?? "", /56%/);
+  assert.ok((tab.getAttribute("aria-label") ?? "").includes("Weekly"));
+  assert.ok((tab.getAttribute("aria-label") ?? "").includes("56% left"));
+  const banner = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  assert.ok(banner.textContent?.includes("Lowest reported limit · 56% left"));
+  assert.ok(banner.textContent?.includes("Weekly"));
+  assert.match(banner.textContent ?? "", /Resets in 4d/);
+
+  const stripMeter = banner.querySelector('[data-account-quota="antigravity-cristian"] [role="meter"]')!;
+  assert.equal(stripMeter.getAttribute("aria-label"), "Antigravity Weekly");
+  assert.equal(stripMeter.getAttribute("aria-valuenow"), "56");
+  assert.equal(stripMeter.getAttribute("aria-valuetext"), "56% left");
+
+  // Disclosure starts collapsed and controls all four windows.
+  const toggle = banner.querySelector<HTMLButtonElement>('[data-quota-limits-toggle="antigravity-cristian"]')!;
+  assert.ok(toggle);
+  assert.equal(toggle.textContent, "Show all limits");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  const detailsId = toggle.getAttribute("aria-controls")!;
+  assert.ok(detailsId);
+  const details = document.getElementById(detailsId)!;
+  assert.ok(details);
+  assert.equal(details.hidden, true);
+  assert.equal(details.querySelectorAll("[data-quota-window]").length, 4);
+
+  await click(toggle);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.textContent, "Hide limits");
+  assert.equal(details.hidden, false);
+  for (const label of ["Session", "Claude and GPT session", "Weekly", "Claude and GPT weekly"]) {
+    assert.ok(details.textContent?.includes(label), `disclosure lists ${label}`);
+  }
+  const weeklyRow = details.querySelector('[data-quota-window="antigravity-cristian:weekly"] [role="meter"]')!;
+  assert.equal(weeklyRow.getAttribute("aria-valuetext"), "56% left");
+
+  // Switching tabs away through another account that ALSO renders a banner and back collapses the disclosure again.
+  await click(document.querySelector('[data-provider-tab="codex-main"]'));
+  assert.ok(document.querySelector('[data-account-banner="codex-main"]'), "second tab keeps banner mounted");
+  const codexToggle = document.querySelector<HTMLButtonElement>('[data-quota-limits-toggle="codex-main"]')!;
+  assert.equal(codexToggle.getAttribute("aria-expanded"), "false");
+  await click(document.querySelector('[data-provider-tab="antigravity-cristian"]'));
+  const bannerAgain = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  const toggleAgain = bannerAgain.querySelector<HTMLButtonElement>('[data-quota-limits-toggle="antigravity-cristian"]')!;
+  assert.equal(toggleAgain.getAttribute("aria-expanded"), "false");
+  assert.equal(document.getElementById(toggleAgain.getAttribute("aria-controls") ?? "")?.hidden, true);
+});
+
+test("ModelPicker names a partial-scope lowest window explicitly in pill, tab label, and strip", async () => {
+  const antigravity = antigravityProvider([
+    { id: "session", label: "Session", kind: "session", usedPercent: 10, resetsAt: futureIso(HOUR) },
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 20, resetsAt: futureIso(3 * DAY) },
+    { id: "claude-gpt-weekly", label: "Claude and GPT weekly", kind: "weekly", usedPercent: 81, resetsAt: futureIso(3 * DAY) },
+  ]);
+  useApp.setState({ allProviders: [antigravity], providers: [antigravity] });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "antigravity-cristian", model: "gemini-neon" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  const tab = document.querySelector('[data-provider-tab="antigravity-cristian"]')!;
+  assert.match(tab.textContent ?? "", /19%/);
+  assert.ok(tab.querySelector(".model-tab-quota")?.className.includes("is-warn"));
+  const ariaLabel = tab.getAttribute("aria-label") ?? "";
+  assert.ok(ariaLabel.includes("Claude and GPT weekly"));
+  assert.ok(ariaLabel.includes("19% left"));
+  assert.ok(ariaLabel.includes("Low"));
+
+  const banner = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  assert.ok(banner.textContent?.includes("Lowest reported limit · 19% left · Low"));
+  assert.ok(banner.textContent?.includes("Claude and GPT weekly"));
+});
+
+test("ModelPicker shows <1% left for a 99.6% used window, never 0% or Limit reached", async () => {
+  const antigravity = antigravityProvider([
+    { id: "session", label: "Session", kind: "session", usedPercent: 99.6, resetsAt: futureIso(HOUR) },
+  ]);
+  useApp.setState({ allProviders: [antigravity], providers: [antigravity] });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "antigravity-cristian", model: "gemini-neon" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  const tab = document.querySelector('[data-provider-tab="antigravity-cristian"]')!;
+  assert.equal(tab.querySelector(".model-tab-quota")?.textContent, "<1%");
+
+  const banner = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  assert.ok(banner.textContent?.includes("<1% left · Low"));
+  assert.ok(!banner.textContent?.includes("Limit reached"));
+  assert.ok(!banner.textContent?.includes("0% left"));
+  const meter = banner.querySelector('[data-account-quota="antigravity-cristian"] [role="meter"]')!;
+  assert.equal(meter.getAttribute("aria-valuetext"), "<1% left");
+  assert.equal(meter.getAttribute("aria-valuenow"), "1");
+});
+
+test("ModelPicker treats a stale fully-used window as Last reported without presenting 0% as current", async () => {
+  const antigravity = antigravityProvider([
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 100, resetsAt: new Date(Date.now() - HOUR).toISOString() },
+  ]);
+  useApp.setState({ allProviders: [antigravity], providers: [antigravity] });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "antigravity-cristian", model: "gemini-neon" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  const tab = document.querySelector('[data-provider-tab="antigravity-cristian"]')!;
+  assert.ok(!(tab.textContent ?? "").includes("0%"), "pill must not present stale 0% as current");
+  const ariaLabel = tab.getAttribute("aria-label") ?? "";
+  assert.ok(ariaLabel.includes("Weekly"));
+  assert.ok(ariaLabel.includes("Last reported: 0% left"));
+  assert.ok(ariaLabel.includes("Awaiting refresh"));
+
+  const banner = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  assert.ok(banner.textContent?.includes("Last reported: 0% left · Awaiting refresh"));
+  assert.ok(banner.textContent?.includes("Weekly"));
+  assert.ok(!banner.textContent?.includes("Limit reached"));
+  const title = banner.querySelector(".model-quota-strip-title")!;
+  assert.ok(!title.className.includes("is-exhausted"));
+  assert.ok(!title.className.includes("is-warn"));
+  const meter = banner.querySelector('[data-account-quota="antigravity-cristian"] [role="meter"]')!;
+  assert.ok((meter.getAttribute("aria-valuetext") ?? "").includes("Last reported"));
+  assert.ok(banner.querySelector('[data-provider-refresh="antigravity-cristian"]'));
+});
+
+test("ModelPicker renders no Show all limits toggle for a single-window account", async () => {
+  const antigravity = antigravityProvider([
+    { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 25, resetsAt: futureIso(2 * DAY) },
+  ]);
+  useApp.setState({ allProviders: [antigravity], providers: [antigravity] });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "antigravity-cristian", model: "gemini-neon" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  const banner = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
+  assert.ok(banner.textContent?.includes("Lowest reported limit · 75% left"));
+  assert.equal(Boolean(banner.querySelector("[data-quota-limits-toggle]")), false);
+  assert.ok(!(banner.textContent ?? "").includes("Show all limits"));
+});
+
+test("ModelPicker keeps sign-in, unavailable, and disabled states visible without expanding limits", async () => {
+  const readyCodex = {
+    instanceId: "codex-main",
+    driver: "codex",
+    displayName: "Codex",
+    enabled: true,
+    status: "ready",
+    models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+  };
+  const signInClaude = {
+    instanceId: "claude-work",
+    driver: "claudeAgent",
+    displayName: "Claude (Work)",
+    enabled: true,
+    status: "unavailable",
+    auth: { status: "unauthenticated", email: "me@acme.com" },
+    models: claudeModels,
+  };
+  const unavailablePi = {
+    instanceId: "pi-main",
+    driver: "pi",
+    displayName: "Pi",
+    enabled: true,
+    status: "unavailable",
+    auth: { status: "authenticated" },
+    models: [],
+  };
+  const disabledCodex = {
+    instanceId: "codex-old",
+    driver: "codex",
+    displayName: "Codex (Old)",
+    enabled: false,
+    status: "disabled",
+    models: [{ slug: "gpt-old", name: "GPT Old" }],
+  };
+  useApp.setState({
+    allProviders: [readyCodex, signInClaude, unavailablePi, disabledCodex],
+    providers: [readyCodex],
+  });
+
+  await act(async () => {
+    root.render(h(ModelPicker, { value: { instanceId: "codex-old", model: "gpt-old" }, onChange: () => {} }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+
+  const assertBannerWithoutToggle = (instanceId: string, ...texts: string[]) => {
+    const banner = document.querySelector(`[data-account-banner="${instanceId}"]`)!;
+    assert.ok(banner, `banner for ${instanceId}`);
+    for (const text of texts) assert.ok(banner.textContent?.includes(text), `${instanceId} banner shows "${text}"`);
+    assert.equal(Boolean(banner.querySelector("[data-quota-limits-toggle]")), false);
+    return banner;
+  };
+
+  // Opens on the selected disabled account: visible with no expansion.
+  assertBannerWithoutToggle("codex-old", "Disabled", "Enable this account");
+
+  await click(document.querySelector('[data-provider-tab="claude-work"]'));
+  const signInBanner = assertBannerWithoutToggle("claude-work", "Sign in needed");
+  assert.ok(signInBanner.querySelector('[data-provider-signin="claude-work"]'));
+
+  await click(document.querySelector('[data-provider-tab="pi-main"]'));
+  assertBannerWithoutToggle("pi-main", "Unavailable", "currently unavailable");
 });
 
 test("ModelPicker surfaces sign-in state/action, block picking non-ready models, and preserve existing selection IDs", async () => {

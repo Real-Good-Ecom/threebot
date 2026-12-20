@@ -5,7 +5,7 @@
 // own fallback chain. Everything else (a user's stop, a refused permission, a bad request, an
 // unknown error) is left exactly as T3 reported it. These functions only decide; the gateway
 // (server/model-failover.mts) does the retry and keeps the record.
-import type { ParsedProviderLimit } from "./usage.mts";
+import { isWindowExhausted, type ParsedProviderLimit } from "./usage.mts";
 
 /** A model as T3 selects one: a provider instance (an account) and a model slug, with its options. */
 export type FailoverModel = { instanceId: string; model: string; options?: { id: string; value: string | boolean }[] };
@@ -74,7 +74,7 @@ export function exhaustedInstances(limits: readonly ParsedProviderLimit[], now =
   const out = new Set<string>();
   for (const provider of limits) {
     if (provider.unavailable) continue;
-    if (provider.windows.some((window) => window.usedPercent >= 100 && (!window.resetsAt || !(Date.parse(window.resetsAt) <= now)))) out.add(provider.id);
+    if (provider.windows.some((window) => isWindowExhausted(window, now))) out.add(provider.id);
   }
   return out;
 }

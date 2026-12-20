@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Threebot Roadmap — Upcoming Features &amp; Release History</title>
-<meta name="description" content="Public roadmap and chronological release history for Threebot, an open-source, self-hosted personal AI agents app built on T3 Code. See what's coming Soon™ and every version shipped so far." />
+<meta name="description" content="Threebot's public roadmap: what's coming Soon™ and every release shipped so far, newest first, with ways to suggest a feature or help build it." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/roadmap/" />
@@ -49,7 +49,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.61",
+      "softwareVersion": "0.1.62",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -285,8 +285,8 @@ footer span { max-width: 620px; }
     <div class="rm-bar">
       <div class="rm-filters" role="group" aria-label="Filter roadmap items" data-rm-filters>
         <button type="button" class="rm-filter" data-filter="all" aria-pressed="true">All<span class="rm-count" data-count-all>35</span></button>
-        <button type="button" class="rm-filter" data-filter="upcoming" aria-pressed="false"><span class="dot soon" aria-hidden="true"></span>Upcoming<span class="rm-count" data-count-upcoming>5</span></button>
-        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>30</span></button>
+        <button type="button" class="rm-filter" data-filter="upcoming" aria-pressed="false"><span class="dot soon" aria-hidden="true"></span>Upcoming<span class="rm-count" data-count-upcoming>4</span></button>
+        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>31</span></button>
       </div>
       <a class="rm-suggest" href="https://github.com/swk-tools/threebot/issues/new?template=proposal.yml" rel="noopener">Suggest a feature &#8599;</a>
       <span class="sr" aria-live="polite" data-filter-status></span>
@@ -370,18 +370,6 @@ footer span { max-width: 620px; }
       </div>
     </article>
 
-    <article class="rm-row" data-status="upcoming">
-      <div class="rm-when"><span class="rm-soon-badge">Soon&trade;</span></div>
-      <div class="rm-rail" aria-hidden="true"><span class="rm-node"></span></div>
-      <div class="rm-card">
-        <div class="rm-card-top">
-          <h3>1Password as an optional Vault source</h3>
-          <div class="rm-badges"><span class="rm-pill soon">Upcoming</span></div>
-        </div>
-        <p>Read logins from a dedicated 1Password vault through a service account alongside Threebot's local Vault.</p>
-      </div>
-    </article>
-
     <!-- Horizon divider -->
     <div class="rm-divider" data-rm-divider aria-hidden="true">
       <div class="rm-divider-spacer"></div>
@@ -391,6 +379,18 @@ footer span { max-width: 620px; }
 
     <!-- Shipped releases, newest first: generated from release-notes/v*.md by scripts/sync-docs.mts. Edit the notes, not these rows. -->
     <!-- sync:shipped-releases:start -->
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-20">Dec 20, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>1Password Vault pull, unified % left limits, inline local images &amp; clickable links</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.62" rel="noopener">v0.1.62</a></div>
+        </div>
+        <p>Pull logins from a 1Password vault into the Vault, see every provider limit as % left across the model picker, Settings and Sidebar, view local Markdown images inline, click safe links in messages, and connect Windows Tailscale machines without fetch failed errors.</p>
+      </div>
+    </article>
+
     <article class="rm-row" data-status="shipped">
       <div class="rm-when"><time class="rm-date" datetime="2026-12-19">Dec 19, 2026</time></div>
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>

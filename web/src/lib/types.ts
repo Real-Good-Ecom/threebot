@@ -1,6 +1,9 @@
 import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
 import type { IosStatusBarStyle } from "../../../shared/ios-status-bar.mts";
+import type { PeerDiagnostic } from "../../../shared/peer-diagnostics.mts";
 import type { BuiltinPaletteId } from "../../../shared/theme-preferences.mts";
+
+export type { PeerDiagnostic };
 
 export type DetailsTab = "details" | "instructions" | "library" | "computer" | "memory";
 
@@ -76,6 +79,8 @@ export type Machine = {
   threebotStatus?: "detected" | "unreachable" | "not_detected" | "unknown";
   threebotHttpStatus?: number;
   threebotUnreachableUrl?: string;
+  threebotError?: string;
+  threebotDiagnostic?: PeerDiagnostic;
   tailscaleHost?: string | null;
 };
 export type CodingMachine = { environmentId: string; label: string };

@@ -743,7 +743,7 @@ export function UsageDashboardCard({
                       style={{ backgroundColor: selected ? "currentColor" : tab.color }}
                     />
                   )}
-                  <span>{tab.id === "all" ? t("common.all") : tab.shortLabel}</span>
+                  <span>{tab.id === "all" ? t("common.all") : tab.id === "other" ? t("settings.usage.otherModels") : tab.shortLabel}</span>
                   {tab.id !== "all" && tab.limitPercent !== null && (
                     <span className={clsx("tabular-nums", selected ? "opacity-80" : "text-faint")}>
                       {formatLimitPercent(tab.limitPercent)}
@@ -754,7 +754,7 @@ export function UsageDashboardCard({
             })}
           </div>
         ) : (
-          <div className="text-xs font-medium text-muted">{activeLab === "all" ? t("settings.usage.allLabs") : activeView.labLabel}</div>
+          <div className="text-xs font-medium text-muted">{activeLab === "all" ? t("settings.usage.allLabs") : activeLab === "other" ? t("settings.usage.otherModels") : activeView.labLabel}</div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">

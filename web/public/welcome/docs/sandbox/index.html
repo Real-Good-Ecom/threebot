@@ -4,15 +4,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Bot Isolation &amp; Sandboxing Guide — Threebot Docs</title>
-<meta name="description" content="By default, Threebot runs t3 serve and Bot workspaces under the same OS user as the gateway. A Bot with full-access permissions can therefore read files owned by that user (including ~/.threebot/.vault-key and ~/.threebot/vault.enc)." />
+<title>Bot Isolation &amp; Sandboxing (OS User, Docker) — Threebot Docs</title>
+<meta name="description" content="Keep Bots away from your files and the Vault key: in-process credential brokering by default, plus optional sandboxing as a dedicated OS user or in Docker." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/sandbox/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Bot Isolation &amp; Sandboxing Guide — Threebot Docs" />
-<meta property="og:description" content="By default, Threebot runs t3 serve and Bot workspaces under the same OS user as the gateway. A Bot with full-access permissions can therefore read files owned by that user (including ~/.threebot/.vault-key and ~/.threebot/vault.enc)." />
+<meta property="og:title" content="Bot Isolation &amp; Sandboxing (OS User, Docker) — Threebot Docs" />
+<meta property="og:description" content="Keep Bots away from your files and the Vault key: in-process credential brokering by default, plus optional sandboxing as a dedicated OS user or in Docker." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/sandbox/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -28,7 +28,7 @@
       "@type": "TechArticle",
       "@id": "https://threebot.dev/docs/sandbox/#article",
       "headline": "Bot Isolation & Sandboxing Guide",
-      "description": "By default, Threebot runs t3 serve and Bot workspaces under the same OS user as the gateway. A Bot with full-access permissions can therefore read files owned by that user (including ~/.threebot/.vault-key and ~/.threebot/vault.enc).",
+      "description": "Keep Bots away from your files and the Vault key: in-process credential brokering by default, plus optional sandboxing as a dedicated OS user or in Docker.",
       "url": "https://threebot.dev/docs/sandbox/",
       "mainEntityOfPage": "https://threebot.dev/docs/sandbox/",
       "inLanguage": "en",

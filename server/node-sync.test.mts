@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createNodeSync, isAllowedSyncPath } from "./node-sync.mts";
+import { PeerRequestError } from "./peer-network.mts";
 import { syncBotSkills } from "./bot-skills-sync.mts";
 
 async function makeNode(prefix: string) {
@@ -394,4 +395,173 @@ test("a link on the way to .botapp/skills is neither walked nor written through"
     (error: Error & { status?: number }) => error.status === 409,
   );
   assert.deepEqual(await readdir(outside), ["SKILL.md"], "nothing was written through the link");
+});
+
+test("joinPeer and syncAll surface rich credential-free diagnostics instead of bare fetch failed", async (t) => {
+  const node = await makeNode("node-diag-");
+  t.after(() => rm(node.root, { recursive: true, force: true, maxRetries: 5 }));
+  const joinCode = "TB-SECRET-123456-789ABC";
+  const self = { id: "local", label: "Mac", url: "https://100.64.0.11" };
+
+  let mode: "dual-timeout" | "tls" | "cf-302" | "cf-403" | "not-found" | "html-200" | "ok" = "dual-timeout";
+  const fetcher = async (url: string, init: RequestInit = {}) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/cluster/redeem") {
+      if (mode === "dual-timeout") {
+        throw new TypeError("fetch failed", {
+          cause: new AggregateError([
+            Object.assign(new Error("connect ETIMEDOUT 100.72.10.11:8443"), { code: "ETIMEDOUT", address: "100.72.10.11" }),
+            Object.assign(new Error("connect ENETUNREACH fd7a:115c:a1e0::10:8443"), { code: "ENETUNREACH", address: "fd7a:115c:a1e0::10" }),
+          ]),
+        });
+      }
+      if (mode === "tls") {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("Hostname/IP does not match certificate's altnames"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }),
+        });
+      }
+      if (mode === "cf-302") {
+        return new Response(null, { status: 302, headers: { location: "https://team.cloudflareaccess.com/cdn-cgi/access/login/win?kid=secret" } });
+      }
+      if (mode === "cf-403") {
+        return new Response("<html>Cloudflare Access</html>", { status: 403, headers: { "content-type": "text/html", "cf-ray": "abc", "cf-mitigated": "challenge" } });
+      }
+      if (mode === "not-found") {
+        return new Response("not found", { status: 404 });
+      }
+      if (mode === "html-200") {
+        return new Response("<!doctype html><title>Other App</title>", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return Response.json({ clusterId: "c1", clusterToken: "super-secret-cluster-token", peerId: "win", peerLabel: "Windows PC" });
+    }
+    if (u.pathname === "/api/cluster/manifest") {
+      if (mode === "dual-timeout") {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ECONNREFUSED 100.72.10.11:8443"), { code: "ECONNREFUSED", address: "100.72.10.11" }),
+        });
+      }
+      return Response.json({ files: [] });
+    }
+    assert.ok(init);
+    return new Response("not found", { status: 404 });
+  };
+
+  const sync = createNodeSync({ botsRoot: node.root, ...node, fetcher });
+  const peerUrl = "https://100.72.10.11:8443";
+
+  // 1. Dual-stack timeout: never "fetch failed", never leaks raw private IPs or join code
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.status, 504);
+    assert.equal(err.diagnostic.category, "timeout");
+    assert.equal(err.diagnostic.addressFamily, "IPv4+IPv6");
+    assert.equal(err.diagnostic.errorCode, "ETIMEDOUT");
+    assert.equal(err.diagnostic.url, "https://<private-ipv4>:8443/api/cluster/redeem");
+    assert.doesNotMatch(err.message, /^fetch failed$/i);
+    assert.doesNotMatch(err.message, /100\.72\.10\.11|fd7a:115c:a1e0::10|TB-SECRET/);
+    return true;
+  });
+
+  // 2. TLS error
+  mode = "tls";
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "tls");
+    assert.equal(err.diagnostic.errorCode, "ERR_TLS_CERT_ALTNAME_INVALID");
+    return true;
+  });
+
+  // 3. Cloudflare Access 302 redirect
+  mode = "cf-302";
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "cloudflare_access");
+    assert.equal(err.diagnostic.cloudflareAccess, true);
+    assert.equal(err.diagnostic.httpStatus, 302);
+    assert.equal(err.diagnostic.redirectTarget, "https://team.cloudflareaccess.com");
+    return true;
+  });
+
+  // 4. Cloudflare Access 403 block
+  mode = "cf-403";
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "cloudflare_access");
+    assert.equal(err.diagnostic.httpStatus, 403);
+    return true;
+  });
+
+  // 5. 404 wrong endpoint / another service on that port
+  mode = "not-found";
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "http_status");
+    assert.equal(err.diagnostic.httpStatus, 404);
+    assert.match(err.message, /endpoint not found/i);
+    return true;
+  });
+
+  // 6. HTTP 200 HTML (non-JSON service)
+  mode = "html-200";
+  await assert.rejects(sync.joinPeer({ peerUrl, code: joinCode, self }), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "invalid_response");
+    assert.equal(err.diagnostic.httpStatus, 200);
+    return true;
+  });
+
+  // 7. Successful join, then failing syncAll persists diagnostic and clears on recovery
+  mode = "ok";
+  await sync.joinPeer({ peerUrl, code: joinCode, self });
+  mode = "dual-timeout";
+  const failed = await sync.syncAll();
+  assert.equal(failed.length, 1);
+  assert.ok(failed[0].error);
+  assert.doesNotMatch(failed[0].error!, /^fetch failed$/i);
+  assert.doesNotMatch(failed[0].error!, /100\.72\.10\.11|super-secret-cluster-token/);
+  assert.equal(failed[0].diagnostic?.category, "connection_refused");
+  assert.equal(failed[0].diagnostic?.errorCode, "ECONNREFUSED");
+  const statusAfterFail = await sync.status();
+  assert.equal(statusAfterFail.peers[0].lastDiagnostic?.category, "connection_refused");
+  assert.match(statusAfterFail.peers[0].lastError!, /ECONNREFUSED/);
+
+  mode = "ok";
+  const recovered = await sync.syncAll();
+  assert.equal(recovered[0].error, undefined);
+  const statusAfterOk = await sync.status();
+  assert.equal(statusAfterOk.peers[0].lastError, null);
+  assert.equal(statusAfterOk.peers[0].lastDiagnostic, null);
+});
+
+test("syncAll keeps local non-transport errors redacted without mislabelling them as network errors", async (t) => {
+  const node = await makeNode("node-local-err-");
+  t.after(() => rm(node.root, { recursive: true, force: true, maxRetries: 5 }));
+  const clusterDir = path.join(node.appDir, "machines");
+  await mkdir(clusterDir, { recursive: true });
+  await writeFile(path.join(clusterDir, "cluster.json"), JSON.stringify({
+    clusterId: "c1",
+    clusterToken: "tok",
+    peers: [
+      { id: "bad-url", label: "HTTP Peer", url: "http://100.72.10.11:8443", lastSyncedAt: null, lastError: null, requirePrivate: true },
+      { id: "fs-err", label: "FS Peer", url: "https://100.72.10.11:8443", lastSyncedAt: null, lastError: null, requirePrivate: true },
+    ],
+  }));
+
+  const sync = createNodeSync({
+    botsRoot: node.root,
+    ...node,
+    beforeManifest: async () => {
+      throw Object.assign(new Error("EACCES: permission denied for 100.72.10.11"), { code: "EACCES" });
+    },
+    fetcher: async () => Response.json({ files: [] }),
+  });
+
+  const results = await sync.syncAll();
+  assert.equal(results.length, 2);
+  assert.equal(results[0].error, "Peer URL must be HTTPS or loopback HTTP.");
+  assert.equal(results[0].diagnostic, undefined);
+  assert.doesNotMatch(results[0].error!, /Network error|Nothing answered/);
+  assert.match(results[1].error!, /EACCES: permission denied for <private-ipv4>/);
+  assert.equal(results[1].diagnostic, undefined);
+  assert.doesNotMatch(results[1].error!, /Network error|100\.72\.10\.11/);
 });

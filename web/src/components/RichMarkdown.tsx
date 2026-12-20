@@ -20,6 +20,7 @@ import type Katex from "katex";
 import { remarkBotLinks } from "../lib/remarkBotLinks";
 import { remarkProse } from "../lib/remarkProse";
 import { parseThreadLink } from "../lib/botMessages";
+import { SafeMarkdownLink } from "./SafeMarkdownLink";
 import {
   hasUnclosedCodeFence,
   INCOMPLETE_IMAGE_URL,
@@ -446,11 +447,7 @@ export function RichMarkdown({
           ? <Anchor {...rest} href={href}>{linkChildren}</Anchor>
           : <Anchor {...rest} node={node} href={href}>{linkChildren}</Anchor>;
       }
-      return (
-        <a {...rest} href={href}>
-          {linkChildren}
-        </a>
-      );
+      return <SafeMarkdownLink href={href}>{linkChildren}</SafeMarkdownLink>;
     };
   }, [stableComponents?.a]);
 

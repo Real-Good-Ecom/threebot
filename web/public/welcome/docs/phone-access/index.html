@@ -4,15 +4,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Use T3 Code from your phone with a self-hosted Bot — Threebot Docs</title>
-<meta name="description" content="Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer." />
+<title>Use T3 Code Bots From Your Phone (Self-Hosted) — Threebot</title>
+<meta name="description" content="Chat with self-hosted T3 Code Bots from iPhone or Android as a Home Screen app over Tailscale or a Cloudflare Tunnel, with approvals and push alerts." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/phone-access/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Use T3 Code from your phone with a self-hosted Bot — Threebot Docs" />
-<meta property="og:description" content="Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer." />
+<meta property="og:title" content="Use T3 Code Bots From Your Phone (Self-Hosted) — Threebot" />
+<meta property="og:description" content="Chat with self-hosted T3 Code Bots from iPhone or Android as a Home Screen app over Tailscale or a Cloudflare Tunnel, with approvals and push alerts." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/phone-access/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -28,7 +28,7 @@
       "@type": "TechArticle",
       "@id": "https://threebot.dev/docs/phone-access/#article",
       "headline": "Use T3 Code from your phone with a self-hosted Bot",
-      "description": "Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer.",
+      "description": "Chat with self-hosted T3 Code Bots from iPhone or Android as a Home Screen app over Tailscale or a Cloudflare Tunnel, with approvals and push alerts.",
       "url": "https://threebot.dev/docs/phone-access/",
       "mainEntityOfPage": "https://threebot.dev/docs/phone-access/",
       "inLanguage": "en",
@@ -80,6 +80,52 @@
           "position": 3,
           "name": "Use T3 Code from your phone with a self-hosted Bot",
           "item": "https://threebot.dev/docs/phone-access/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/phone-access/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How do I use self-hosted T3 Code Bots from my phone without opening router ports?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Turn on Tailscale or a Cloudflare link in Settings → Remote access. Both connect out from your computer, so there is no port to forward on your router. Tailscale keeps the address private to your own devices; a Cloudflare link works anywhere and asks for your Threebot password; your own domain with Cloudflare Access adds Google sign-in."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need an App Store app on iPhone or Android?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. On iPhone or iPad, open the link in Safari and add it to the Home Screen (push needs iOS 16.4 or later); on Android, install it from Chrome. Native iPhone and Android apps are in early beta for testers, but the Home Screen app is the one to use every day."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do my T3 Code Bots keep running when I lock my phone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. The Bots, T3 Code and Threebot run on your computer or server, and the phone only shows the conversation and sends your messages and approvals. Push notifications tell you when a Bot needs you or a routine has news, as long as that computer stays awake."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How is Threebot's phone app different from using T3 Code's own client?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Threebot is a messaging app built around Bots: each Bot is one long-lived T3 Code thread with a face, memory and routines. On the phone you get Rooms where several Bots talk, a Work inbox of everything waiting on you, approval cards, a live view of a Bot's browser you can take over, and the encrypted Vault for logins. Every Bot is still a normal T3 Code thread you can open in T3 Code."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is the connection private and encrypted?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Every option uses HTTPS: Tailscale lets only devices on your own tailnet in, a Cloudflare link asks for your Threebot password, and your own domain with Cloudflare Access asks for Google sign-in. Chats and memory stay on your computer, because Threebot has no relay or server of its own; with a Cloudflare link or domain, traffic passes through Cloudflare's network like any Cloudflare-proxied site."
+          }
         }
       ]
     }
@@ -225,6 +271,12 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#install-it-on-your-phone">Install it on your phone</a>
     <a href="#what-you-can-do-from-your-phone">What you can do from your phone</a>
     <a href="#limits-and-safety">Limits and safety</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#how-do-i-use-self-hosted-t3-code-bots-from-my-phone-without-opening-router-ports">How do I use self-hosted T3 Code Bots from my phone without opening router ports?</a>
+    <a class="sub" href="#do-i-need-an-app-store-app-on-iphone-or-android">Do I need an App Store app on iPhone or Android?</a>
+    <a class="sub" href="#do-my-t3-code-bots-keep-running-when-i-lock-my-phone">Do my T3 Code Bots keep running when I lock my phone?</a>
+    <a class="sub" href="#how-is-threebot-s-phone-app-different-from-using-t3-code-s-own-client">How is Threebot&#39;s phone app different from using T3 Code&#39;s own client?</a>
+    <a class="sub" href="#is-the-connection-private-and-encrypted">Is the connection private and encrypted?</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
@@ -295,6 +347,17 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <h2 id="limits-and-safety">Limits and safety</h2>
 <ul><li><strong>The computer does the work.</strong> Bots run only while that computer is awake and T3 Code and Threebot are running. Your phone is a remote control, not a second copy.</li><li><strong>Don&#39;t open the app to the internet unprotected.</strong> By default Threebot listens on <code>127.0.0.1</code> with no sign-in. Use Tailscale, Cloudflare Access or a password, never a plain open port (<a href="/docs/self-hosting/#keep-the-app-off-the-public-internet">Self-hosting</a>).</li><li><strong>Passwords lock out guessing.</strong> Five wrong passwords lock that client out for 15 minutes.</li><li><strong>Quick-tunnel links change on restart.</strong> After a restart, scan the new QR code; on iPhone you may need to add it to the Home Screen and allow notifications again. Tailscale or your own domain avoid this.</li></ul>
 <p>Something not working? <a href="/docs/troubleshooting/">Troubleshooting</a> covers push, sign-in and connection problems.</p>
+<h2 id="faq">FAQ</h2>
+<h3 id="how-do-i-use-self-hosted-t3-code-bots-from-my-phone-without-opening-router-ports">How do I use self-hosted T3 Code Bots from my phone without opening router ports?</h3>
+<p>Turn on Tailscale or a Cloudflare link in <strong>Settings → Remote access</strong>. Both connect out from your computer, so there is no port to forward on your router. Tailscale keeps the address private to your own devices; a Cloudflare link works anywhere and asks for your Threebot password; your own domain with <a href="/docs/cloudflare-access/">Cloudflare Access</a> adds Google sign-in.</p>
+<h3 id="do-i-need-an-app-store-app-on-iphone-or-android">Do I need an App Store app on iPhone or Android?</h3>
+<p>No. On iPhone or iPad, open the link in Safari and add it to the Home Screen (push needs iOS 16.4 or later); on Android, install it from Chrome. Native <a href="/docs/mobile-ios/#7-native-iphone-app-beta">iPhone</a> and <a href="/docs/mobile-android/#6-native-android-app-beta">Android</a> apps are in early beta for testers, but the Home Screen app is the one to use every day.</p>
+<h3 id="do-my-t3-code-bots-keep-running-when-i-lock-my-phone">Do my T3 Code Bots keep running when I lock my phone?</h3>
+<p>Yes. The Bots, T3 Code and Threebot run on your computer or server, and the phone only shows the conversation and sends your messages and approvals. Push notifications tell you when a Bot needs you or a routine has news, as long as that computer stays awake.</p>
+<h3 id="how-is-threebot-s-phone-app-different-from-using-t3-code-s-own-client">How is Threebot&#39;s phone app different from using T3 Code&#39;s own client?</h3>
+<p>Threebot is a messaging app built around Bots: each Bot is one long-lived T3 Code thread with a face, memory and routines. On the phone you get Rooms where several Bots talk, a Work inbox of everything waiting on you, approval cards, a live view of a Bot&#39;s browser you can take over, and the encrypted Vault for logins. Every Bot is still a normal T3 Code thread you can open in T3 Code.</p>
+<h3 id="is-the-connection-private-and-encrypted">Is the connection private and encrypted?</h3>
+<p>Yes. Every option uses HTTPS: Tailscale lets only devices on your own tailnet in, a Cloudflare link asks for your Threebot password, and your own domain with Cloudflare Access asks for Google sign-in. Chats and memory stay on your computer, because Threebot has no relay or server of its own; with a Cloudflare link or domain, traffic passes through Cloudflare&#39;s network like any Cloudflare-proxied site.</p>
     </div>
   </article>
 </main>

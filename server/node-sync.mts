@@ -12,9 +12,18 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Pinned } from "./external-fetch.mts";
 import { withFileLock } from "./file-lock.mts";
 import { safeOrigin } from "./machines.mts";
-import { fetchPinnedPeer, resolvePeerAddresses } from "./peer-network.mts";
+import {
+  fetchPinnedPeer,
+  formatPeerError,
+  formatPeerHttpError,
+  PeerRequestError,
+  redactSensitiveText,
+  resolvePeerAddresses,
+  type PeerDiagnostic,
+} from "./peer-network.mts";
 
 export type ClusterPeer = {
   id: string;
@@ -22,6 +31,7 @@ export type ClusterPeer = {
   url: string;
   lastSyncedAt: string | null;
   lastError: string | null;
+  lastDiagnostic?: PeerDiagnostic | null;
   requirePrivate?: boolean;
 };
 
@@ -220,7 +230,61 @@ export function createNodeSync({
     try {
       return await resolvePeerAddresses(url, { allowPublic: legacyOrPublic || configuredOrigins.has(origin), allowLoopback: true });
     } catch (error) {
-      throw failure((error as Error).message);
+      if (error instanceof PeerRequestError) throw error;
+      throw formatPeerError(error, { url, purpose: "node-sync" });
+    }
+  }
+
+  async function peerRequest(target: string, init: RequestInit, addresses: readonly Pinned[]): Promise<Response> {
+    if (!fetcher) {
+      return fetchPinnedPeer(new URL(target), init, addresses, { attemptTimeoutMs: 3000, purpose: "node-sync" });
+    }
+    let response: Response;
+    try {
+      response = await fetcher(target, init);
+    } catch (error) {
+      throw formatPeerError(error, { url: target, addresses, purpose: "node-sync" });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => {});
+      throw formatPeerHttpError({ url: target, response, addresses, purpose: "node-sync" });
+    }
+    return response;
+  }
+
+  async function readJsonOrPreview(response: Response, maxErrorBytes = 64 * 1024): Promise<{ json: any; preview: string }> {
+    if (!response.ok) {
+      const reader = response.body?.getReader();
+      if (!reader) return { json: null, preview: "" };
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const remaining = maxErrorBytes - size;
+          if (remaining <= 0) break;
+          chunks.push(value.byteLength > remaining ? value.subarray(0, remaining) : value);
+          size += Math.min(value.byteLength, remaining);
+          if (size >= maxErrorBytes) break;
+        }
+      } catch {
+        // Best-effort error body read.
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      const text = Buffer.concat(chunks).toString("utf8");
+      const preview = text.slice(0, 4096);
+      try { return { json: text ? JSON.parse(text) : null, preview }; }
+      catch { return { json: null, preview }; }
+    }
+    const text = await response.text().catch(() => "");
+    const preview = text.slice(0, 4096);
+    if (!text) return { json: null, preview };
+    try {
+      return { json: JSON.parse(text), preview };
+    } catch {
+      return { json: null, preview };
     }
   }
   let cachedConfig: ClusterConfig | null = null;
@@ -303,15 +367,25 @@ export function createNodeSync({
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: code.trim(), ...self }),
     };
-    const res = await (fetcher ? fetcher(target, init) : fetchPinnedPeer(new URL(target), init, addresses));
-    const body = await res.json().catch(() => null);
+    const res = await peerRequest(target, init, addresses);
+    const { json: body, preview } = await readJsonOrPreview(res);
     if (!res.ok || typeof body?.clusterToken !== "string") {
-      throw failure(body?.error ?? `Peer refused join (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
+      const serverError = typeof body?.error === "string" ? body.error : undefined;
+      throw formatPeerHttpError({
+        url: target,
+        response: res,
+        addresses,
+        purpose: "node-sync",
+        bodyText: preview,
+        serverError,
+        prefix: "Peer refused join",
+        invalidJson: res.ok && body === null,
+      });
     }
     const cfg = await loadConfig();
     cfg.clusterId = String(body.clusterId ?? cfg.clusterId);
     cfg.clusterToken = body.clusterToken;
-    const peer: ClusterPeer = { id: String(body.peerId ?? new URL(origin).hostname), label: String(body.peerLabel ?? new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null, requirePrivate: true };
+    const peer: ClusterPeer = { id: String(body.peerId ?? new URL(origin).hostname), label: String(body.peerLabel ?? new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null, lastDiagnostic: null, requirePrivate: true };
     cfg.peers = [...cfg.peers.filter((p) => p.url !== origin), peer];
     await saveConfig(cfg);
 
@@ -325,7 +399,22 @@ export function createNodeSync({
       await writeFile(sessionSecretFile, body.sessionSecret, { mode: 0o600 });
     }
     await onJoined?.();
-    const synced = await syncWithPeer(peer).catch((e) => ({ pulled: 0, pushed: 0, error: (e as Error).message }));
+    const synced = await syncWithPeer(peer).catch(async (error) => {
+      if (error instanceof PeerRequestError) {
+        peer.lastError = error.message;
+        peer.lastDiagnostic = error.diagnostic;
+        await saveConfig(cfg).catch(() => {});
+        return { pulled: 0, pushed: 0, error: error.message, diagnostic: error.diagnostic };
+      }
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = /^fetch failed$/i.test(rawMessage.trim())
+        ? formatPeerError(error, { url: `${origin}/api/cluster/manifest`, addresses, purpose: "node-sync" }).message
+        : redactSensitiveText(rawMessage);
+      peer.lastError = message;
+      peer.lastDiagnostic = null;
+      await saveConfig(cfg).catch(() => {});
+      return { pulled: 0, pushed: 0, error: message };
+    });
     return { clusterId: cfg.clusterId, peer, synced };
   }
 
@@ -452,12 +541,25 @@ export function createNodeSync({
     if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
     // Origins already paired before the private-destination check stay explicitly trusted.
     const addresses = await checkedPeer(origin, !peer.requirePrivate);
-    const request = (pathname: string, init: RequestInit) => fetcher
-      ? fetcher(origin + pathname, init) : fetchPinnedPeer(new URL(origin + pathname), init, addresses);
+    const request = (pathname: string, init: RequestInit) => peerRequest(origin + pathname, init, addresses);
     const headers = { authorization: `Bearer ${cfg.clusterToken}` };
+    const manifestUrl = origin + "/api/cluster/manifest";
     const manifestRes = await request("/api/cluster/manifest", { redirect: "error", signal: AbortSignal.timeout(15_000), headers });
-    if (!manifestRes.ok) throw new Error(`Peer manifest HTTP ${manifestRes.status}`);
-    const remoteList = ((await manifestRes.json())?.files ?? []) as SyncFileEntry[];
+    const { json: manifestBody, preview: manifestPreview } = await readJsonOrPreview(manifestRes);
+    if (!manifestRes.ok || !manifestBody || typeof manifestBody !== "object" || !Array.isArray(manifestBody.files)) {
+      const serverError = typeof manifestBody?.error === "string" ? manifestBody.error : undefined;
+      throw formatPeerHttpError({
+        url: manifestUrl,
+        response: manifestRes,
+        addresses,
+        purpose: "node-sync",
+        bodyText: manifestPreview,
+        serverError,
+        prefix: "Peer manifest failed",
+        invalidJson: manifestRes.ok,
+      });
+    }
+    const remoteList = manifestBody.files as SyncFileEntry[];
     const localList = await manifest();
     const localMap = new Map(localList.map((e) => [e.path, e]));
     const remoteMap = new Map(remoteList.map((e) => [e.path, e]));
@@ -500,21 +602,39 @@ export function createNodeSync({
 
     peer.lastSyncedAt = new Date(now()).toISOString();
     peer.lastError = null;
+    peer.lastDiagnostic = null;
     await saveConfig(cfg);
     if (appliedPaths.length) await onApplied?.(appliedPaths);
     return { pulled, pushed };
   }
 
   /** Sync with every registered peer node (best-effort; unreachable peers record lastError and move on). */
-  async function syncAll(): Promise<Array<{ peer: string; pulled: number; pushed: number; error?: string }>> {
+  async function syncAll(): Promise<Array<{ peer: string; pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic }>> {
     const cfg = await loadConfig();
-    const results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> = [];
+    const results: Array<{ peer: string; pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic }> = [];
     for (const peer of cfg.peers) {
       try {
         const res = await syncWithPeer(peer);
         results.push({ peer: peer.url, ...res });
       } catch (error) {
-        peer.lastError = (error as Error).message;
+        if (error instanceof PeerRequestError) {
+          peer.lastError = error.message;
+          peer.lastDiagnostic = error.diagnostic;
+          await saveConfig(cfg).catch(() => {});
+          results.push({ peer: peer.url, pulled: 0, pushed: 0, error: peer.lastError, diagnostic: error.diagnostic });
+          continue;
+        }
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        if (/^fetch failed$/i.test(rawMessage.trim())) {
+          const formatted = formatPeerError(error, { url: peer.url, purpose: "node-sync" });
+          peer.lastError = formatted.message;
+          peer.lastDiagnostic = formatted.diagnostic;
+          await saveConfig(cfg).catch(() => {});
+          results.push({ peer: peer.url, pulled: 0, pushed: 0, error: peer.lastError, diagnostic: formatted.diagnostic });
+          continue;
+        }
+        peer.lastError = redactSensitiveText(rawMessage);
+        peer.lastDiagnostic = null;
         await saveConfig(cfg).catch(() => {});
         results.push({ peer: peer.url, pulled: 0, pushed: 0, error: peer.lastError });
       }

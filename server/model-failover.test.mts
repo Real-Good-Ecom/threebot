@@ -9,6 +9,7 @@ import {
 } from "../shared/model-failover.mts";
 import { createFailoverStore, createModelFailover, createModelFailoverRoutes, refused } from "./model-failover.mts";
 import { T3TimeoutError } from "./t3rpc.mts";
+import { isWindowExhausted } from "../shared/usage.mts";
 
 const CODEX = { instanceId: "codex", model: "gpt-6.1-sol" };
 const CLAUDE = { instanceId: "claude", model: "claude-opus-5-5" };
@@ -61,6 +62,40 @@ test("exhausted accounts come from T3's usage windows; an unknown or reset windo
     provider("pi", [window(100, null)], true),
   ], now);
   assert.deepEqual([...out], ["codex"]);
+});
+
+test("isWindowExhausted matches the legacy exhaustedInstances predicate on all finite inputs", () => {
+  const now = Date.parse("2026-12-14T10:00:00Z");
+  const atNow = "2026-12-14T10:00:00Z";
+  const legacyExhausted = (window: { usedPercent: number; resetsAt: string | null }) =>
+    window.usedPercent >= 100 && (!window.resetsAt || !(Date.parse(window.resetsAt) <= now));
+  const win = (usedPercent: number, resetsAt: string | null) => ({ id: "w", label: "Weekly", kind: "weekly" as const, usedPercent, resetsAt, startsAt: null, windowDays: 7 });
+  const provider = (id: string, windows: ReturnType<typeof win>[], unavailable = false) => ({ id, name: id, driver: id, lab: "other" as const, windows, checkedAt: null, unavailable, resetCredits: null, externalUrl: null });
+  const cases: Array<[number, string | null, boolean]> = [
+    [99.6, "2026-12-15T00:00:00Z", false],
+    [99.9, "2026-12-15T00:00:00Z", false],
+    [99.9, null, false],
+    [100, "2026-12-15T00:00:00Z", true],
+    [100, atNow, false],
+    [100, "2026-12-13T00:00:00Z", false],
+    [100, null, true],
+    [100, "not-a-date", true],
+    [101, "2026-12-15T00:00:00Z", true],
+    [0, "2026-12-15T00:00:00Z", false],
+    [Number.NaN, "2026-12-15T00:00:00Z", false],
+  ];
+  for (const [usedPercent, resetsAt, expected] of cases) {
+    const window = win(usedPercent, resetsAt);
+    assert.equal(legacyExhausted(window), expected, `legacy oracle usedPercent=${usedPercent} resetsAt=${resetsAt}`);
+    assert.equal(isWindowExhausted(window, now), expected, `usedPercent=${usedPercent} resetsAt=${resetsAt}`);
+    assert.equal(exhaustedInstances([provider("inst", [window])], now).has("inst"), expected, `instances usedPercent=${usedPercent} resetsAt=${resetsAt}`);
+  }
+  // Non-finite Infinity is guarded as not exhausted (parseProviderUsageLimits already drops non-finite values).
+  assert.equal(isWindowExhausted(win(Number.POSITIVE_INFINITY, "2026-12-15T00:00:00Z"), now), false);
+  // An unavailable provider is unknown, not exhausted, even when its window reads 100%.
+  const unavailableWindow = win(100, "2026-12-15T00:00:00Z");
+  assert.equal(isWindowExhausted(unavailableWindow, now), true);
+  assert.equal(exhaustedInstances([provider("inst", [unavailableWindow], true)], now).has("inst"), false);
 });
 
 test("a run with a command, file change or tool call has side effects; messages and reasoning don't", () => {

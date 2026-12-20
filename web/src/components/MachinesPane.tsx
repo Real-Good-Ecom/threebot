@@ -6,14 +6,14 @@ import { Compass, Laptop, RefreshCw, Server } from "lucide-react";
 import { api, type AccessState } from "../lib/api";
 import type { ClusterState, ConnectionKind } from "../lib/remoteSetup";
 import { copyText } from "../lib/t3";
-import type { CodingMachine, CodingWork, Machine } from "../lib/types";
+import type { CodingMachine, CodingWork, Machine, PeerDiagnostic } from "../lib/types";
 import { Group, Row, Select } from "./SettingsParts";
 import { Pill, Spinner } from "./ui";
 import { MACHINE_STATUS, machineDot } from "./MachineBadge";
 import { HostResourcesBadge } from "./HostResourcesBadge";
 import { ConnectionTypes } from "./ConnectionTypes";
 import { HelpTip, TitleWithHelp } from "./HelpTip";
-import { PairControl, threebotUnreachable } from "./MachinePairing";
+import { extractPeerDiagnostic, PairControl, PeerDiagnosticMeta, threebotUnreachable } from "./MachinePairing";
 import { RemoteSetupWizard } from "./RemoteSetupWizard";
 import { loadMachines, refreshBots, toast, useApp } from "../store";
 
@@ -99,6 +99,10 @@ function MachineRow({ machine }: { machine: Machine }) {
       </div>
       <div className="mt-0.5 text-[12.5px] text-muted">{details}</div>
       {unreachable && <div className="mt-0.5 flex items-center text-[12px] text-muted">On {machine.label}, restart Threebot or its background launcher and check the service and port.<HelpTip topic="gateway" /></div>}
+      {unreachable && machine.threebotError && <div className="mt-1 break-words text-[12px] leading-4 text-danger" data-machine-diagnostic>
+        {machine.threebotError}
+        <PeerDiagnosticMeta diagnostic={machine.threebotDiagnostic} />
+      </div>}
       <div className="mt-0.5 flex items-center text-[12px] text-muted">{ROUTE[machine.route]}{!machine.local && <HelpTip topic="route" />}</div>
     </div>
     {!machine.local && <PairControl machine={machine} />}
@@ -118,6 +122,8 @@ function ClusterSyncGroup({ machines, cluster, joinCode, setJoinCode, reload, bu
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinDiagnostic, setJoinDiagnostic] = useState<PeerDiagnostic | null>(null);
   const [busy, setBusy] = useState(false);
   const makeCodeGenRef = useRef(0);
 
@@ -150,13 +156,20 @@ function ClusterSyncGroup({ machines, cluster, joinCode, setJoinCode, reload, bu
   };
   const submitJoin = async () => {
     setBusy(true);
+    setJoinError(null);
+    setJoinDiagnostic(null);
     try {
-      await api.clusterJoin(peerUrl.trim(), codeInput.trim());
+      const joined = await api.clusterJoin(peerUrl.trim(), codeInput.trim());
       setJoining(false); setCodeInput("");
-      toast("Joined Threebot failover cluster");
+      toast(joined.synced.error ? `Joined, but initial sync failed: ${joined.synced.error}` : "Joined Threebot failover cluster");
       reload();
       void refreshBots();
-    } catch (e) { toast(e instanceof Error ? e.message : "Couldn't join node"); }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Couldn't join node";
+      setJoinError(msg);
+      setJoinDiagnostic(extractPeerDiagnostic(e));
+      toast(msg);
+    }
     finally { setBusy(false); }
   };
   const syncNow = async () => {
@@ -177,10 +190,14 @@ function ClusterSyncGroup({ machines, cluster, joinCode, setJoinCode, reload, bu
       Generate a code on your primary Threebot node. On the other machine, open <strong>Join another node</strong> and enter the primary node’s Threebot address and one-time code.
     </div>
     {cluster.peers.map((peer) => (
-      <div key={peer.url} className="flex items-center gap-3 border-t border-line px-5 py-3 text-[13px]">
+      <div key={peer.url} className="flex items-start gap-3 border-t border-line px-5 py-3 text-[13px]">
         <div className="min-w-0 flex-1">
           <div className="font-medium">{peer.label}</div>
-          <div className="truncate font-mono text-[11.5px] text-muted">{peer.url} · {peer.lastError ? peer.lastError : `Synced ${ago(peer.lastSyncedAt).toLowerCase()}`}</div>
+          <div className="truncate font-mono text-[11.5px] text-muted">{peer.url}{!peer.lastError && ` · Synced ${ago(peer.lastSyncedAt).toLowerCase()}`}</div>
+          {peer.lastError && <div className="mt-1 break-words text-[12px] leading-4 text-danger" data-peer-error>
+            {peer.lastError}
+            <PeerDiagnosticMeta diagnostic={peer.lastDiagnostic} />
+          </div>}
         </div>
         <Pill variant="ghost" disabled={busy} onClick={() => void api.clusterRemovePeer(peer.url).then(reload)}>Remove</Pill>
       </div>
@@ -213,17 +230,22 @@ function ClusterSyncGroup({ machines, cluster, joinCode, setJoinCode, reload, bu
             {machine.label} · <span className="break-all font-mono">{url}</span>
           </Pill>)}
         </div>}
-        {unreachable.length > 0 && <ul className="w-full text-[12px] text-muted">
-          {unreachable.map((machine) => <li key={machine.environmentId}>
+        {unreachable.length > 0 && <ul className="w-full space-y-1 text-[12px] text-muted">
+          {unreachable.map((machine) => <li key={machine.environmentId} className="break-words">
             {machine.label} · {threebotUnreachable(machine)}{machine.threebotUnreachableUrl && <> · <span className="break-all font-mono">{machine.threebotUnreachableUrl}</span></>}
+            {machine.threebotError && <div className="mt-0.5 text-danger">{machine.threebotError}</div>}
           </li>)}
         </ul>}
-        <input type="url" aria-label="Primary Threebot HTTPS address" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
+        <input type="url" aria-label="Primary Threebot HTTPS address" value={peerUrl} onChange={(e) => { setPeerUrl(e.target.value); setJoinError(null); setJoinDiagnostic(null); }} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
         <HelpTip topic="primaryAddress" />
-        <input aria-label="Join code" value={codeInput} onChange={(e) => setCodeInput(e.target.value)} placeholder="TB-XXXXXX-..." className="settings-input w-44 font-mono" />
+        <input aria-label="Join code" value={codeInput} onChange={(e) => { setCodeInput(e.target.value); setJoinError(null); setJoinDiagnostic(null); }} placeholder="TB-XXXXXX-..." className="settings-input w-44 font-mono" />
         <HelpTip topic="joinCode" />
         <Pill type="submit" disabled={busy || !peerUrl.trim() || !codeInput.trim()}>{busy ? "Joining…" : "Join"}</Pill>
-        <Pill variant="ghost" type="button" onClick={() => setJoining(false)}>Cancel</Pill>
+        <Pill variant="ghost" type="button" onClick={() => { setJoining(false); setJoinError(null); setJoinDiagnostic(null); }}>Cancel</Pill>
+        {joinError && <div role="alert" className="w-full rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] leading-5 text-danger">
+          <div className="break-words">{joinError}</div>
+          <PeerDiagnosticMeta diagnostic={joinDiagnostic} />
+        </div>}
       </form>
     )}
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">

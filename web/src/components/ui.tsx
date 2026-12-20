@@ -122,7 +122,7 @@ export function Modal({ onClose, onBack, children, className, title, label = "Di
   );
 }
 
-export type MenuItem = { label: string; icon?: ReactNode; onSelect?: () => void; items?: MenuItem[]; danger?: boolean; detail?: string; chevron?: boolean; disabled?: boolean } | "divider";
+export type MenuItem = { label: string; icon?: ReactNode; onSelect?: () => void; items?: MenuItem[]; danger?: boolean; detail?: string; chevron?: boolean; disabled?: boolean; title?: string } | "divider";
 
 export type MenuPoint = { clientX: number; clientY: number; preventDefault: () => void };
 
@@ -224,6 +224,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
           <button
             key={i}
             role="menuitem"
+            title={it.title}
             aria-haspopup={it.items ? "menu" : undefined}
             disabled={it.disabled}
             // A short wait lets the pointer cross other items on its way to the open submenu.
@@ -240,6 +241,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
             <span className="grid w-4 place-items-center opacity-80">{it.icon}</span>
             <span className={clsx("min-w-0 truncate", it.detail ? "shrink-0" : "flex-1")}>{it.label}</span>
             {it.detail && <span className="min-w-0 flex-1 truncate text-right text-muted">{it.detail}</span>}
+            {it.title && <span className="sr-only"> — {it.title}</span>}
             {(it.items || it.chevron) && <ChevronRight size={14} className="shrink-0 opacity-60" />}
           </button>
         ),

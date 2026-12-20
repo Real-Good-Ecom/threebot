@@ -4,14 +4,14 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Schedule a daily GitHub repo digest with a self-hosted Bot — Threebot Docs</title>
+<title>Daily GitHub Repo Digest Bot on T3 Code — Threebot Docs</title>
 <meta name="description" content="Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/github-daily-digest/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Schedule a daily GitHub repo digest with a self-hosted Bot — Threebot Docs" />
+<meta property="og:title" content="Daily GitHub Repo Digest Bot on T3 Code — Threebot Docs" />
 <meta property="og:description" content="Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/github-daily-digest/" />
@@ -80,6 +80,44 @@
           "position": 3,
           "name": "Schedule a daily GitHub repo digest with a self-hosted Bot",
           "item": "https://threebot.dev/docs/github-daily-digest/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/github-daily-digest/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Can the digest Bot change anything in my repository?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The prompt only reads and tells the Bot never to comment, merge, push or edit. That is an instruction, not a sandbox: the Bot has whatever access its GitHub sign-in has. For a hard limit, sign gh in with a fine-grained token that can only read that repository."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens on days when nothing changed?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The Bot replies with one short line ending in (pass). Threebot records the run as Passed quietly and sends no push notification. An optional gate script can skip quiet runs before a model starts, so they spend no tokens."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need a GitHub token or an AI API key?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The Bot reads GitHub with your own sign-in, through the GitHub app in Settings → Apps or the gh CLI, and runs on the Claude, Codex or Gemini subscription you already use with T3 Code. See Use your existing subscriptions."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can one digest cover several repositories or run on another schedule?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. List several repositories in place of OWNER/REPO, or create one routine per repository. Change the time or days by asking the Bot, or edit the schedule in Bot Details → Routines."
+          }
         }
       ]
     }
@@ -227,6 +265,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#stay-silent-when-nothing-changed">Stay silent when nothing changed</a>
     <a href="#permissions-and-limits">Permissions and limits</a>
     <a href="#next-steps">Next steps</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#can-the-digest-bot-change-anything-in-my-repository">Can the digest Bot change anything in my repository?</a>
+    <a class="sub" href="#what-happens-on-days-when-nothing-changed">What happens on days when nothing changed?</a>
+    <a class="sub" href="#do-i-need-a-github-token-or-an-ai-api-key">Do I need a GitHub token or an AI API key?</a>
+    <a class="sub" href="#can-one-digest-cover-several-repositories-or-run-on-another-schedule">Can one digest cover several repositories or run on another schedule?</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
@@ -342,6 +385,15 @@ exit 0</code></pre>
 <ul><li><strong>&quot;Read only&quot; is an instruction, not a sandbox.</strong> With <strong>Settings → Permissions → Approvals</strong> set to <strong>Auto-review</strong>, T3 Code checks actions as they come and can stop to ask you. With <strong>Full access</strong>, a Bot can run any command as your user. For a hard limit, give the Bot a credential that can only read: for example sign <code>gh</code> in with a fine-grained personal access token that has read-only access to just that repository.</li><li><strong>Your account, your limits.</strong> Calls use your GitHub sign-in and count against your account&#39;s API rate limit. One digest a day uses a handful of requests.</li><li><strong>Runs on your computer.</strong> The routine can only run while the computer is awake and Threebot is running. Because each digest starts from the progress note, the next one still covers everything since the last digest.</li><li><strong>Progress note.</strong> One note per routine, up to 8 KB, in the Bot&#39;s folder (<code>.bot/routines/</code>). It holds a position such as a timestamp, never secrets. View or clear it in <strong>Bot Details → Routines</strong>.</li><li><strong>Gate scripts</strong> run on timed runs only. <strong>Run now</strong> and webhook routines skip the gate.</li><li><strong>History.</strong> Threebot keeps the last 200 runs per routine, each linked to its conversation.</li></ul>
 <h2 id="next-steps">Next steps</h2>
 <ul><li>Turn this into a weekly changelog draft with the <strong>Release Notes Herald</strong> template in the <a href="https://threebot.dev/catalog/?tab=templates&amp;item=release-notes-herald" rel="noopener">catalog</a>.</li><li>Read the digest on your phone: <a href="/docs/phone-access/">Use T3 Code from your phone</a>.</li><li>Everything routines can do: <a href="/docs/routines/">Routines</a>.</li></ul>
+<h2 id="faq">FAQ</h2>
+<h3 id="can-the-digest-bot-change-anything-in-my-repository">Can the digest Bot change anything in my repository?</h3>
+<p>The prompt only reads and tells the Bot never to comment, merge, push or edit. That is an instruction, not a sandbox: the Bot has whatever access its GitHub sign-in has. For a hard limit, sign <code>gh</code> in with a fine-grained token that can only read that repository.</p>
+<h3 id="what-happens-on-days-when-nothing-changed">What happens on days when nothing changed?</h3>
+<p>The Bot replies with one short line ending in <code>(pass)</code>. Threebot records the run as <strong>Passed quietly</strong> and sends no push notification. An optional gate script can skip quiet runs before a model starts, so they spend no tokens.</p>
+<h3 id="do-i-need-a-github-token-or-an-ai-api-key">Do I need a GitHub token or an AI API key?</h3>
+<p>No. The Bot reads GitHub with your own sign-in, through the GitHub app in <strong>Settings → Apps</strong> or the <code>gh</code> CLI, and runs on the Claude, Codex or Gemini subscription you already use with T3 Code. See <a href="/docs/existing-subscriptions/">Use your existing subscriptions</a>.</p>
+<h3 id="can-one-digest-cover-several-repositories-or-run-on-another-schedule">Can one digest cover several repositories or run on another schedule?</h3>
+<p>Yes. List several repositories in place of <code>OWNER/REPO</code>, or create one routine per repository. Change the time or days by asking the Bot, or edit the schedule in <strong>Bot Details → Routines</strong>.</p>
     </div>
   </article>
 </main>

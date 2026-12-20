@@ -2,7 +2,7 @@
 // live checks the guided setup runs. Pure functions over what the gateway already reports (api.access(),
 // api.machines(), api.clusterStatus()), so the panes, the wizard and the tests share one source of truth.
 import type { AccessState } from "./api";
-import type { Machine } from "./types";
+import type { Machine, PeerDiagnostic } from "./types";
 
 export const DOCS_ORIGIN = "https://threebot.dev/docs";
 
@@ -165,7 +165,7 @@ export type RemoteVia = "tailscale" | "cloudflare";
 
 export type ClusterState = {
   enabled: boolean;
-  peers: Array<{ id?: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>;
+  peers: Array<{ id?: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null; lastDiagnostic?: PeerDiagnostic | null }>;
   primaryUrl?: string | null;
   primaryUrlAccess?: "private" | "public" | "unverified" | null;
   activeJoinCode?: { expiresAt: string } | null;
@@ -458,10 +458,18 @@ export function gatewayChecks(machines: Machine[] | null, error?: string): Setup
   if (unreachable.length) {
     const first = unreachable[0];
     const code = first.threebotHttpStatus ? ` (HTTP ${first.threebotHttpStatus})` : "";
+    const hint = first.threebotDiagnostic?.hint;
+    const rawDetail = first.threebotError
+      ? (hint && first.threebotError.endsWith(hint) ? first.threebotError.slice(0, -hint.length).trim() : first.threebotError)
+      : first.threebotHttpStatus === 502
+        ? "HTTP 502 usually means Tailscale forwards to a port where Threebot isn't running."
+        : "Threebot may be stopped there, or a firewall blocks it.";
+    const operationalFix = `On ${first.label}, run threebot status, then threebot up or threebot service restart. Use Repair Tailscale link in Guided setup (or threebot tailscale on) rather than turning Tailscale off if it hosts a shared failover Service, then choose Check again here.`;
+    const fix = hint ? `${hint} ${operationalFix}` : operationalFix;
     return [{
       id: "gateway", label: "The other Threebot answers", status: "fail",
-      problem: `${first.label} is online, but its Threebot gateway didn't answer${code}${first.threebotUnreachableUrl ? ` at ${first.threebotUnreachableUrl}` : ""}. ${first.threebotHttpStatus === 502 ? "HTTP 502 usually means Tailscale forwards to a port where Threebot isn't running." : "Threebot may be stopped there, or a firewall blocks it."}`,
-      fix: `On ${first.label}, run threebot status, then threebot up or threebot service restart. Use Repair Tailscale link in Guided setup (or threebot tailscale on) rather than turning Tailscale off if it hosts a shared failover Service, then choose Check again here.`,
+      problem: `${first.label} is online, but its Threebot gateway didn't answer${code}${first.threebotUnreachableUrl ? ` at ${first.threebotUnreachableUrl}` : ""}. ${rawDetail}`,
+      fix,
       docs: REMOTE_DOCS.http502,
     }];
   }
@@ -506,7 +514,14 @@ export function peerSyncChecks(cluster: ClusterState | null, error?: string): Se
     return [{ id: "peer-sync", label: "The two nodes sync", status: "pending", detail: "No peer node yet.", fix: "Join from the other computer with the address and code above, or join from here if this is the computer that joins." }];
   }
   if (failing.length) {
-    return [{ id: "peer-sync", label: "The two nodes sync", status: "fail", problem: `Syncing with ${failing[0].label} failed: ${failing[0].lastError}`, fix: "Make sure Threebot runs on both computers and each one's address opens in a browser on the other, then choose Sync now.", docs: REMOTE_DOCS.firewall }];
+    return [{
+      id: "peer-sync",
+      label: "The two nodes sync",
+      status: "fail",
+      problem: `Syncing with ${failing[0].label} failed: ${failing[0].lastError}`,
+      fix: failing[0].lastDiagnostic?.hint ?? "Make sure Threebot runs on both computers and each one's address opens in a browser on the other, then choose Sync now.",
+      docs: REMOTE_DOCS.firewall,
+    }];
   }
   const synced = cluster.peers.filter((peer) => peer.lastSyncedAt !== null && !peer.lastError);
   if (!synced.length) {

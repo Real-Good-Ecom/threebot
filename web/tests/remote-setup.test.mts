@@ -1043,3 +1043,142 @@ test("Get Threebot for mobile says what it needs, where to find it, what happens
   assert.ok(document.querySelector('[data-help-topic="tailscale"]'));
   assert.ok(document.querySelector('[data-help-topic="cloudflareLink"]'));
 });
+
+test("MachinesPane and PairControl render structured peer diagnostics inline without raw private IPs", async () => {
+  const winDiagnostic = {
+    url: "https://win-pc.tail1.ts.net:8443/api/cluster/manifest",
+    addressFamily: "IPv4+IPv6" as const,
+    category: "timeout" as const,
+    errorCode: "UND_ERR_CONNECT_TIMEOUT",
+    hint: "Check Windows Firewall / Tailscale Serve on the remote machine.",
+  };
+  const cfDiagnostic = {
+    url: "https://win-pc.example.com/api/cluster/redeem",
+    addressFamily: "IPv4" as const,
+    category: "cloudflare_access" as const,
+    httpStatus: 302,
+    cloudflareAccess: true,
+    redirectTarget: "https://team.cloudflareaccess.com",
+  };
+  const winTlsDiagnostic = {
+    url: "https://win-pc.tail1.ts.net:8443/api/health",
+    addressFamily: "IPv4+IPv6" as const,
+    category: "tls" as const,
+    errorCode: "ERR_TLS_CERT_ALTNAME_INVALID",
+  };
+  const winMachine = machine("env-win", "Windows PC", {
+    threebotStatus: "unreachable",
+    threebotUnreachableUrl: "https://win-pc.tail1.ts.net:8443",
+    threebotError: "TLS handshake failed at https://win-pc.tail1.ts.net:8443/api/health (IPv4+IPv6, ERR_TLS_CERT_ALTNAME_INVALID).",
+    threebotDiagnostic: winTlsDiagnostic,
+  });
+  gateway = ({ method, url }) => {
+    if (url.startsWith("/api/machines") && method === "GET") return { machines: [mac, winMachine], linksSupported: true };
+    if (url === "/api/cluster/status") {
+      return {
+        enabled: true,
+        primaryUrl: "https://mac.tail1.ts.net:8443",
+        primaryUrlAccess: "private",
+        peers: [{
+          id: "win",
+          label: "Windows PC",
+          url: "https://win-pc.tail1.ts.net:8443",
+          lastSyncedAt: null,
+          lastError: "Connection timed out at https://win-pc.tail1.ts.net:8443/api/cluster/manifest (IPv4+IPv6, UND_ERR_CONNECT_TIMEOUT).",
+          lastDiagnostic: winDiagnostic,
+        }],
+      };
+    }
+    if (url === "/api/cluster/join") {
+      return new Promise((_, reject) => reject(new Error("Cloudflare Access login required")));
+    }
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    return {};
+  };
+
+  // Override fetch for /api/cluster/join and /api/machines/env-win/pair so structured diagnostic JSON is returned
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const reqUrl = String(input);
+    if (reqUrl === "/api/cluster/join") {
+      return new Response(JSON.stringify({
+        error: "Peer requests cannot follow redirects: Cloudflare Access login required at https://win-pc.example.com/api/cluster/redeem (HTTP 302 -> https://team.cloudflareaccess.com).",
+        code: "CLOUDFLARE_ACCESS",
+        diagnostic: cfDiagnostic,
+      }), { status: 502 });
+    }
+    if (reqUrl === "/api/machines/env-win/pair") {
+      return new Response(JSON.stringify({
+        error: "Connection refused at https://win-pc.tail1.ts.net:8443/.well-known/t3/environment (IPv4+IPv6, ECONNREFUSED).",
+        code: "ECONNREFUSED",
+        diagnostic: {
+          url: "https://win-pc.tail1.ts.net:8443/.well-known/t3/environment",
+          addressFamily: "IPv4+IPv6",
+          category: "connection_refused",
+          errorCode: "ECONNREFUSED",
+        },
+      }), { status: 502 });
+    }
+    return prevFetch(input as any, init);
+  }) as typeof fetch;
+
+  try {
+    await render(h(MachinesPane, { save: async () => true }));
+    // Unreachable machine row displays TLS diagnostic + metadata chips
+    const machineDiag = host.querySelector("[data-machine-diagnostic]")!;
+    assert.ok(machineDiag);
+    assert.match(machineDiag.textContent!, /TLS handshake failed/);
+    assert.match(machineDiag.textContent!, /DNS: IPv4\+IPv6/);
+    assert.match(machineDiag.textContent!, /ERR_TLS_CERT_ALTNAME_INVALID/);
+
+    // Failing cluster peer row displays unwrapped diagnostic + metadata chips
+    const peerError = host.querySelector("[data-peer-error]")!;
+    assert.ok(peerError);
+    assert.match(peerError.textContent!, /Connection timed out/);
+    assert.match(peerError.textContent!, /UND_ERR_CONNECT_TIMEOUT/);
+    assert.match(peerError.textContent!, /DNS: IPv4\+IPv6/);
+
+    // Join form displays inline Cloudflare Access alert + metadata chips on failure
+    await click(byText("button", "Join another node"));
+    await type(labelled("Primary Threebot HTTPS address") as HTMLInputElement, "https://win-pc.example.com");
+    await type(labelled("Join code") as HTMLInputElement, "TB-111111-222222-333333");
+    await click(byText("button", "Join"));
+    const joinAlert = host.querySelector('[role="alert"]')!;
+    assert.ok(joinAlert);
+    assert.match(joinAlert.textContent!, /Cloudflare Access/);
+    assert.match(joinAlert.textContent!, /HTTP 302/);
+    assert.match(joinAlert.textContent!, /Redirect → https:\/\/team\.cloudflareaccess\.com/);
+
+    // PairControl displays inline connection_refused alert + metadata chips on failure, and clears on edit
+    await click(byText("button", "Pair"));
+    const pairInput = labelled("Pairing code from Windows PC") as HTMLInputElement;
+    await type(pairInput, "TESTPAIRCODE");
+    await click(host.querySelector('.pair-form button[type="submit"]'));
+    const pairAlert = host.querySelector('.pair-form [role="alert"]')!;
+    assert.ok(pairAlert);
+    assert.match(pairAlert.textContent!, /Connection refused/);
+    assert.match(pairAlert.textContent!, /ECONNREFUSED/);
+    assert.match(pairAlert.textContent!, /DNS: IPv4\+IPv6/);
+    await type(pairInput, "NEWCODE");
+    assert.equal(host.querySelector('.pair-form [role="alert"]'), null, "editing pairing code clears stale error");
+
+    // peerSyncChecks and gatewayChecks surface structured hints without duplicating hint text in problem and fix
+    const [syncFail] = setup.peerSyncChecks({
+      enabled: true,
+      peers: [{ label: "Windows PC", url: "https://win-pc.tail1.ts.net:8443", lastSyncedAt: null, lastError: "Connection timed out", lastDiagnostic: winDiagnostic }],
+    });
+    assert.equal(syncFail.fix, winDiagnostic.hint);
+    const tlsHint = "Check Tailscale HTTPS certificates.";
+    const [gwFail] = setup.gatewayChecks([mac, {
+      ...winMachine,
+      threebotError: `TLS handshake failed at https://win-pc.tail1.ts.net:8443/api/health (IPv4+IPv6, ERR_TLS_CERT_ALTNAME_INVALID). ${tlsHint}`,
+      threebotDiagnostic: { ...winTlsDiagnostic, hint: tlsHint },
+    }]);
+    assert.match(gwFail.problem!, /TLS handshake failed/);
+    assert.equal(gwFail.problem!.includes(tlsHint), false, "hint is not repeated in problem");
+    assert.match(gwFail.fix!, /Check Tailscale HTTPS certificates/);
+    assert.match(gwFail.fix!, /threebot status/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

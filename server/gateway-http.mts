@@ -3,6 +3,7 @@
 import { promises as fs, readFileSync } from "node:fs";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import path from "node:path";
+import type { PeerDiagnostic } from "../shared/peer-diagnostics.mts";
 import { createJsonResponder } from "./json-response.mts";
 import type { HttpError } from "./routes/router.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
@@ -35,8 +36,8 @@ export function send(res: ServerResponse, status: number, body: unknown, headers
   res.end(body);
 }
 
-/** The JSON body an HTTP error becomes: message, optional code, and the target machine of a model error. */
-export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string; requestedModel?: string } {
+/** The JSON body an HTTP error becomes: message, optional code, diagnostic, and the target machine of a model error. */
+export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string; requestedModel?: string; diagnostic?: PeerDiagnostic } {
   const error = err as HttpError;
   return {
     error: String(error?.message ?? err),
@@ -44,6 +45,7 @@ export function errorBody(err: unknown): { error: string; code?: string; targetE
     ...(typeof error?.targetEnvironmentId === "string" ? { targetEnvironmentId: error.targetEnvironmentId } : {}),
     ...(typeof error?.targetLabel === "string" ? { targetLabel: error.targetLabel } : {}),
     ...(typeof error?.requestedModel === "string" ? { requestedModel: error.requestedModel } : {}),
+    ...(error?.diagnostic ? { diagnostic: error.diagnostic } : {}),
   };
 }
 

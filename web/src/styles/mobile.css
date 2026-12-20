@@ -166,7 +166,7 @@
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .bot-details { width: 100% !important; } }
 
-@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } .usage-prov .usage-name { white-space: normal; flex-wrap: wrap; } .usage-prov .usage-name-text { overflow-wrap: anywhere; } .usage-prov .usage-reset { white-space: normal; } }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } .usage-prov .usage-name { flex-wrap: wrap; overflow-wrap: anywhere; } .usage-prov .usage-name-text { overflow-wrap: anywhere; } .usage-prov .usage-reset { overflow-wrap: anywhere; } .usage-provider-accounts { grid-template-columns: minmax(0, 1fr); } }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   /* The search and Refresh share one row: the field takes what is left, both stay 44px tall. */

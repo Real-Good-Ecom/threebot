@@ -245,7 +245,7 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
     has(html, /Standalone Hermes gateway client[\s\S]*?pull\/316/, '#316');
   }
   has(roadmap, /Filter project tasks by owner[\s\S]*?issues\/335/, '#335');
-  has(roadmap, /1Password as an optional Vault source/, '1Password');
+  lacks(roadmap, /1Password as an optional Vault source/, '1Password shipped in v0.1.62');
   lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
 });
 
@@ -472,18 +472,37 @@ test('the deploy workflow publishes the pages, the llms files and both installer
 
 test('the task guides answer "daily GitHub digest" and "T3 Code from your phone" directly and are linked from every entry point', () => {
   const guides = {
-    'github-daily-digest': { title: 'Schedule a daily GitHub repo digest with a self-hosted Bot', source: 'docs/github-daily-digest.md' },
-    'phone-access': { title: 'Use T3 Code from your phone with a self-hosted Bot', source: 'docs/phone-access.md' },
+    'github-daily-digest': {
+      title: 'Schedule a daily GitHub repo digest with a self-hosted Bot',
+      serp: 'Daily GitHub Repo Digest Bot on T3 Code — Threebot Docs',
+      source: 'docs/github-daily-digest.md',
+      questions: 4,
+    },
+    'phone-access': {
+      title: 'Use T3 Code from your phone with a self-hosted Bot',
+      serp: 'Use T3 Code Bots From Your Phone \\(Self-Hosted\\) — Threebot',
+      source: 'docs/phone-access.md',
+      questions: 5,
+    },
   } as const;
   const landing = read('index.html');
   const hub = read('docs/index.html');
   const llms = read('llms.txt');
   const full = read('llms-full.txt');
   const sitemap = read('sitemap.xml');
-  for (const [slug, { title, source }] of Object.entries(guides)) {
+  for (const [slug, { title, serp, source, questions }] of Object.entries(guides)) {
     const url = `https://threebot.dev/docs/${slug}/`;
     const page = read(`docs/${slug}/index.html`);
-    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    // The search result title is curated (short enough not to be cut); the page and llms.txt keep the guide's H1.
+    has(page, new RegExp(`<title>${serp}</title>`), `${slug} title`);
+    has(page, new RegExp(`<h1>${title}</h1>`), `${slug} heading`);
+    // Its FAQ section becomes FAQPage data, question for question.
+    const faqPage = jsonLd(page).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+    assert.equal(faqPage?.mainEntity.length, questions, `${slug} FAQPage`);
+    for (const { name, acceptedAnswer } of faqPage.mainEntity) {
+      assert.ok(page.includes(`>${name.replace(/&/g, '&amp;').replace(/'/g, '&#39;')}</h3>`), `${slug} shows "${name}" on the page`);
+      assert.ok(acceptedAnswer.text.length > 40 && !/[`*[\]]/.test(acceptedAnswer.text), `${slug} answer is plain text`);
+    }
     has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}"`), `${slug} canonical`);
     // A complete, front-loaded sentence: the summary is the guide's first paragraph, and a long one gets clipped with "…".
     has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
@@ -526,8 +545,8 @@ test('the task guides answer "daily GitHub digest" and "T3 Code from your phone"
 
 test('the subscriptions and 24/7 routines guides answer their questions directly and are linked from every entry point', () => {
   const guides = {
-    'existing-subscriptions': { title: 'Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots', llms: 'Use your existing Claude, Codex & Gemini subscriptions with self-hosted bots' },
-    'home-server-routines': { title: 'Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS', llms: 'Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS' },
+    'existing-subscriptions': { title: 'Use Claude, Codex &amp; Gemini Subscriptions in Self-Hosted Bots', llms: 'Use your existing Claude, Codex & Gemini subscriptions with self-hosted bots' },
+    'home-server-routines': { title: 'AI Routines 24/7 on a Mac mini, Home Server or TrueNAS', llms: 'Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS' },
   } as const;
   const landing = read('index.html');
   const openclaw = read('vs/openclaw/index.html');
@@ -538,7 +557,7 @@ test('the subscriptions and 24/7 routines guides answer their questions directly
   for (const [slug, { title, llms: llmsTitle }] of Object.entries(guides)) {
     const url = `https://threebot.dev/docs/${slug}/`;
     const page = read(`docs/${slug}/index.html`);
-    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    has(page, new RegExp(`<title>${title}</title>`), `${slug} title`);
     has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}" />`), `${slug} canonical`);
     has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
     has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
@@ -573,6 +592,28 @@ test('the subscriptions and 24/7 routines guides answer their questions directly
   const landingFaq = jsonLd(landing).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
   for (const { name } of landingFaq.mainEntity) assert.ok(landing.includes(`<h3>${name}</h3>`), `the visible FAQ has "${name}"`);
   assert.ok(!/kinbot/i.test(sitemap + llms + full + hub), 'no Kinbot page comes back');
+});
+
+test('every page in the sitemap has a search title and description that fit a search result without being cut', () => {
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1]).filter((path) => path === '' || path.endsWith('/'));
+  assert.ok(pages.length >= 30, 'the sitemap lists the site');
+  const text = (value: string) => value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  const titles = new Set<string>();
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    const titleTags = html.match(/<title>[^<]*<\/title>/g) ?? [];
+    const descriptionTags = html.match(/<meta name="description" content="[^"]*" \/>/g) ?? [];
+    assert.equal(titleTags.length, 1, `/${path} has one <title>`);
+    assert.equal(descriptionTags.length, 1, `/${path} has one meta description`);
+    const title = text(titleTags[0].slice('<title>'.length, -'</title>'.length));
+    const description = text(descriptionTags[0].slice('<meta name="description" content="'.length, -'" />'.length));
+    assert.ok(title.length >= 20 && title.length <= 68, `/${path} title is ${title.length} characters: "${title}"`);
+    assert.ok(!titles.has(title), `/${path} title is unique`);
+    titles.add(title);
+    assert.ok(description.length >= 80 && description.length <= 170, `/${path} description is ${description.length} characters`);
+    // A complete sentence, never one clipped mid-word with an ellipsis.
+    assert.ok(/[.!?]$/.test(description) && !/(…|\.\.\.)$/.test(description), `/${path} description ends a sentence: "${description}"`);
+  }
 });
 
 test('every docs guide carries a TechArticle and breadcrumb, and the landing page a clean SoftwareApplication', () => {

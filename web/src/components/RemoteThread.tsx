@@ -2,14 +2,17 @@
 // prefers T3's native live thread stream (`peerLinks.subscribeThread` via SSE) when available,
 // falling back to bounded polling (`t3_thread_read`). Offers 1-click direct pairing (`peerLinks.pairClient`)
 // to upgrade to a full live chat with workspace files and images.
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { ChevronLeft, ExternalLink, Send, Sparkles } from "lucide-react";
 import clsx from "clsx";
 import { api, type RemoteItem, type RemoteRead } from "../lib/api";
-import { threadTarget } from "../lib/t3";
+import { threadKey, threadTarget } from "../lib/t3";
+import { parseThreadLink } from "../lib/botMessages";
 import { linkedWaitingRequest } from "../lib/t3Cards";
 import type { Bot } from "../lib/types";
 import { RichMarkdown } from "./RichMarkdown";
+import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
+import { UserMessageText } from "./UserMessageText";
 import { WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
 import { MachineBadge } from "./MachineBadge";
@@ -19,7 +22,23 @@ import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 // T3's link can read and message a thread but not sign its files: a picture by local path shows its
 // alt text (never a request for that path to this app), a web picture opens in the viewer.
-const REMOTE_COMPONENTS = { img: WorkspaceMessageImage };
+// A link opens like one in a Bot's chat: a web or mail address in a new tab; a thread on that machine
+// (`t3-thread://v1/…`) or another linked one here, beside this Bot; anything else is its text.
+const RemoteLinkContext = createContext<{ bot: Bot; environmentId: string } | null>(null);
+function RemoteMessageLink({ href, children }: ComponentPropsWithoutRef<"a">) {
+  const scope = useContext(RemoteLinkContext);
+  const reference = href ? parseThreadLink(href) : null;
+  if (reference && scope) {
+    // A thread link without a machine names a thread on the machine that wrote it.
+    const environmentId = reference.environmentId ?? scope.environmentId;
+    const key = threadKey({ threadId: reference.threadId, environmentId });
+    return <a className="md-link" href={`?environment=${encodeURIComponent(environmentId)}&thread=${encodeURIComponent(reference.threadId)}`} onClick={(event) => {
+      if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); selectThread(scope.bot, key); }
+    }}>{threadLinkLabel(children)}</a>;
+  }
+  return <SafeMarkdownLink href={href}>{children}</SafeMarkdownLink>;
+}
+const REMOTE_COMPONENTS = { a: RemoteMessageLink, img: WorkspaceMessageImage };
 
 export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: string; onBack?: () => void }) {
   const target = threadTarget(threadId);
@@ -151,8 +170,10 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   };
   const working = !!thread && ACTIVE.has(thread.status);
   const back = () => onBack ? onBack() : selectThread(bot, bot.mainThreadId ?? threadId);
+  const linkScope = useMemo(() => ({ bot, environmentId }), [bot, environmentId]);
 
   return (
+    <RemoteLinkContext value={linkScope}>
     <section className="chat-view relative flex h-full min-w-0 flex-1 flex-col bg-chat" data-remote-thread={target.threadId}>
       <header className="chat-header flex h-[52px] shrink-0 items-center justify-center gap-2 px-12">
         <IconButton onClick={back} className="chat-back absolute left-2" aria-label="Back"><ChevronLeft size={24} /></IconButton>
@@ -176,13 +197,13 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {error && <div role="alert" className="my-2 rounded-xl border border-line px-3 py-2 text-[13px] text-danger">{error}</div>}
           {items.length > 0 && items[0].position > 0 && <p className="mt-2 text-center text-[12px] text-muted">Showing the latest messages. Earlier ones are in T3 Code on {machine?.label ?? "that machine"}.</p>}
           {items.map((item) => item.type === "user_message"
-            ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}>{item.text}</div></div>
+            ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div data-message-body="plain" className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}><UserMessageText text={item.text ?? ""} /></div></div>
             : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><MessageImages><RichMarkdown components={REMOTE_COMPONENTS}>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></MessageImages></div></div>)}
           {(Object.keys(waiting).length > 0 || thread?.status === "waiting") && (
             <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
               {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}
               {!Object.keys(waiting).length && <span>Waiting for an answer on {machine?.label ?? "the other machine"}.</span>}
-              <a className="inline-flex items-center gap-1 self-start text-accent underline" target="_blank" rel="noreferrer"
+              <a className="inline-flex items-center gap-1 self-start text-accent underline" target="_blank" rel="noopener noreferrer"
                 href={`/api/thread-link?environmentId=${encodeURIComponent(environmentId)}&threadId=${encodeURIComponent(target.threadId)}&handoff=t3`}>Answer in T3 Code<ExternalLink size={12} aria-hidden="true" /></a>
             </div>
           )}
@@ -196,5 +217,6 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         <IconButton type="submit" aria-label="Send" disabled={!draft.trim() || sending} className={clsx("size-10", sending && "opacity-50")}><Send size={16} /></IconButton>
       </form>
     </section>
+    </RemoteLinkContext>
   );
 }
