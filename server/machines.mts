@@ -9,9 +9,21 @@
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
+import type { Pinned } from "./external-fetch.mts";
 import type { T3PairClientResult } from "./t3-adapter.mts";
 import { TAILSCALE_SERVE_HTTPS_PORTS, tailnetUrl, type TailscalePeer } from "./remote-access.mts";
-import { fetchPinnedPeer, isPrivatePeerAddress, resolvePeerAddresses } from "./peer-network.mts";
+import {
+  addressFamilyOf,
+  fetchPinnedPeer,
+  formatPeerError,
+  formatPeerHttpError,
+  isCloudflareAccessResponse,
+  isPrivatePeerAddress,
+  PeerRequestError,
+  resolvePeerAddresses,
+  safeDiagnosticUrl,
+  type PeerDiagnostic,
+} from "./peer-network.mts";
 import { withTimeout } from "./timeout.mts";
 
 export type MachineStatus = "online" | "asleep" | "unreachable" | "expired";
@@ -39,6 +51,10 @@ export type Machine = {
   threebotHttpStatus?: number;
   /** Address that returned an error, or the last address that answered as Threebot. */
   threebotUnreachableUrl?: string;
+  /** Human-readable diagnostic message when Threebot is unreachable (never raw private IPs or credentials). */
+  threebotError?: string;
+  /** Structured transport/TLS/Cloudflare/HTTP diagnostic when Threebot is unreachable. */
+  threebotDiagnostic?: PeerDiagnostic;
   /** Tailscale MagicDNS hostname when this machine is on the same tailnet. */
   tailscaleHost?: string | null;
 };
@@ -63,11 +79,11 @@ type Cached = {
   tailnetPeerIds?: Record<string, string>;
   pendingTailnetAliases?: string[];
   selectedTailnetPeer?: { host: string; id: string };
-  health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
+  health?: { status: ThreebotStatus; url?: string; httpStatus?: number; error?: string; diagnostic?: PeerDiagnostic; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-type HealthResult = { origin: string; complete: boolean; version?: string; httpStatus?: number };
-type DiscoveryResponse = { complete: boolean; budgetExhausted: boolean; status?: number; data?: unknown };
+type HealthResult = { origin: string; complete: boolean; version?: string; httpStatus?: number; error?: string; diagnostic?: PeerDiagnostic };
+type DiscoveryResponse = { complete: boolean; budgetExhausted: boolean; status?: number; data?: unknown; error?: string; diagnostic?: PeerDiagnostic };
 type DescriptorResult = Pick<DiscoveryResponse, "complete" | "budgetExhausted"> & { descriptor: Descriptor | null };
 
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -87,6 +103,7 @@ const isLocalHost = (host: string) => host === "localhost" || host.endsWith(".lo
   host === "::1" || host === "0.0.0.0" || host === "::" || host.startsWith("::ffff:");
 
 function connectionRefused(error: unknown) {
+  if (error instanceof PeerRequestError) return error.allConnectionRefused;
   const cause = error instanceof Error ? error.cause ?? error : error;
   const failures = cause instanceof AggregateError ? cause.errors : [cause];
   return failures.length > 0 && failures.every((failure) => (failure as NodeJS.ErrnoException)?.code === "ECONNREFUSED");
@@ -157,7 +174,7 @@ function serveOrigins(host: string) {
   return TAILSCALE_SERVE_HTTPS_PORTS.map((port) => new URL(tailnetUrl(host, port)));
 }
 
-function threebotFields(entry: Cached): Pick<Machine, "threebotVersion" | "threebotUrl" | "threebotStatus" | "threebotHttpStatus" | "threebotUnreachableUrl"> {
+function threebotFields(entry: Cached): Pick<Machine, "threebotVersion" | "threebotUrl" | "threebotStatus" | "threebotHttpStatus" | "threebotUnreachableUrl" | "threebotError" | "threebotDiagnostic"> {
   const status = entry.health?.status ?? (entry.threebotUrl || entry.threebotVersion ? "unreachable" : "not_detected");
   return {
     threebotStatus: status,
@@ -165,6 +182,8 @@ function threebotFields(entry: Cached): Pick<Machine, "threebotVersion" | "three
     threebotUrl: entry.threebotUrl ?? null,
     threebotHttpStatus: entry.health?.httpStatus,
     threebotUnreachableUrl: status === "unreachable" ? entry.health?.url ?? entry.threebotUrl ?? undefined : undefined,
+    threebotError: status === "unreachable" ? entry.health?.error : undefined,
+    threebotDiagnostic: status === "unreachable" ? entry.health?.diagnostic : undefined,
   };
 }
 
@@ -208,7 +227,6 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 }) {
   const cacheFile = path.join(appDir, "machines", "cache.json");
   const routesFile = pairedRoutesFile(appDir);
-  const fetcher = testFetch ?? fetch;
   let cache: Record<string, Cached> | null = null;
   let last: { at: number; pending: boolean; refreshHealth: boolean; value: ReturnType<typeof discover> } | null = null;
 
@@ -219,12 +237,41 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
   let deferredPeers = new Set<string>();
   let deferredSources = new Set<string>();
   let nextSource = 0;
-  const get = async (url: string, ms: number) => {
-    const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(ms) }).catch(() => null);
-    return response?.ok ? response.json().catch(() => null) : null;
-  };
 
-  async function discoveryRequest(url: URL, deadline: AbortSignal, ms: number, policy = {}): Promise<DiscoveryResponse> {
+  async function readCappedText(
+    response: Response,
+    maxBytes: number,
+    signal?: AbortSignal,
+    onReader?: (reader: ReadableStreamDefaultReader<Uint8Array> | undefined) => void,
+    truncate = false,
+  ): Promise<string | null> {
+    const reader = response.body?.getReader();
+    onReader?.(reader);
+    if (!reader) return "";
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (size + value.byteLength > maxBytes) {
+          if (!truncate) return null;
+          const remaining = maxBytes - size;
+          if (remaining > 0) chunks.push(value.subarray(0, remaining));
+          break;
+        }
+        size += value.byteLength;
+        chunks.push(value);
+      }
+      signal?.throwIfAborted();
+      return Buffer.concat(chunks).toString("utf8");
+    } finally {
+      await reader.cancel().catch(() => {});
+      onReader?.(undefined);
+    }
+  }
+
+  async function discoveryRequest(url: URL, deadline: AbortSignal, ms: number, policy: { allowPublic?: boolean; allowLoopback?: boolean } = {}): Promise<DiscoveryResponse> {
     if (activeRequests >= DISCOVERY_CONCURRENCY) {
       await new Promise<void>((resume) => pendingRequests.push(resume));
     } else {
@@ -232,6 +279,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     }
     const signal = AbortSignal.any([deadline, AbortSignal.timeout(ms)]);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let addresses: Pinned[] | undefined;
     let stop = () => {};
     const aborted = new Promise<null>((resolve) => {
       stop = () => {
@@ -243,44 +291,68 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     try {
       signal.throwIfAborted();
       const init: RequestInit = { redirect: "error", signal };
-      const request = testFetch ? testFetch(url.href, init)
-        : resolvePeerAddresses(url, policy).then((addresses) => fetchPinnedPeer(url, init, addresses));
+      const attemptTimeoutMs = Math.min(1500, Math.max(500, Math.floor(ms * 0.6)));
+      const request = testFetch
+        ? testFetch(url.href, init)
+        : resolvePeerAddresses(url, { ...policy, lookupTimeoutMs: Math.min(1500, ms) }).then((resolved) => {
+          addresses = resolved;
+          return fetchPinnedPeer(url, init, resolved, { attemptTimeoutMs, purpose: "health" });
+        });
       const read = request.then(async (response) => {
-        if (signal.aborted || !response.ok) {
+        if (signal.aborted) {
           await response.body?.cancel().catch(() => {});
           return { status: response.status };
         }
-        reader = response.body?.getReader();
-        if (!reader) return { status: response.status };
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > MAX_DISCOVERY_BODY) return { status: response.status };
-            chunks.push(value);
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel().catch(() => {});
+          const formatted = formatPeerHttpError({ url, response, addresses, purpose: "health" });
+          return { status: response.status, error: formatted.message, diagnostic: formatted.diagnostic };
+        }
+        if (!response.ok) {
+          let preview = "";
+          if (response.status === 401 || response.status === 403 || response.status === 530) {
+            preview = await readCappedText(response, Math.min(2048, MAX_DISCOVERY_BODY), signal, (r) => { reader = r; }, true).catch(() => "") ?? "";
+          } else {
+            await response.body?.cancel().catch(() => {});
           }
-          signal.throwIfAborted();
-          try { return { status: response.status, data: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }; }
-          catch { return { status: response.status }; }
-        } finally {
-          await reader.cancel().catch(() => {});
+          const formatted = formatPeerHttpError({ url, response, addresses, purpose: "health", bodyText: preview });
+          return { status: response.status, error: formatted.message, diagnostic: formatted.diagnostic };
+        }
+        const text = await readCappedText(response, MAX_DISCOVERY_BODY, signal, (r) => { reader = r; }, false);
+        if (text === null) return { status: response.status };
+        try { return { status: response.status, data: JSON.parse(text) as unknown }; }
+        catch {
+          if (isCloudflareAccessResponse(response, text.slice(0, 2048))) {
+            const formatted = formatPeerHttpError({ url, response, addresses, purpose: "health", bodyText: text.slice(0, 2048) });
+            return { status: response.status, error: formatted.message, diagnostic: formatted.diagnostic };
+          }
+          return { status: response.status };
         }
       });
       const result = await Promise.race([read, aborted]);
-      return result ? {
-        ...result,
-        complete: !signal.aborted || result.data !== undefined || (result.status !== undefined && result.status >= 400),
+      if (result) {
+        return {
+          ...result,
+          complete: !signal.aborted || result.data !== undefined || (result.status !== undefined && result.status >= 400),
+          budgetExhausted: deadline.aborted,
+        };
+      }
+      const timeoutError = formatPeerError(new DOMException("The operation was aborted due to timeout", "TimeoutError"), { url, addresses, purpose: "health" });
+      return {
+        complete: false,
         budgetExhausted: deadline.aborted,
-      } : { complete: false, budgetExhausted: deadline.aborted };
+        error: timeoutError.message,
+        diagnostic: timeoutError.diagnostic,
+      };
     } catch (error) {
+      const formatted = formatPeerError(error, { url, addresses, purpose: "health" });
       // A refused connection is a definitive absence of a listener. A deadline expiring (or a
       // DNS, TLS or transport failure) says nothing about the identity behind that address.
       return {
         complete: !signal.aborted && connectionRefused(error),
         budgetExhausted: deadline.aborted,
+        error: formatted.message,
+        diagnostic: formatted.diagnostic,
       };
     } finally {
       signal.removeEventListener("abort", stop);
@@ -337,9 +409,17 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 
     async function check(origin: string): Promise<HealthResult> {
       const response = await discoveryRequest(new URL("/api/health", origin), deadline, 2000);
-      if (response.status !== undefined && response.status >= 500) return { origin, complete: response.complete, httpStatus: response.status };
+      if (response.status !== undefined && response.status >= 500) {
+        return { origin, complete: response.complete, httpStatus: response.status, error: response.error, diagnostic: response.diagnostic };
+      }
       const health = response.data as { ok?: boolean; version?: string } | null | undefined;
-      return { origin, complete: response.complete, version: health?.ok === true && typeof health.version === "string" ? health.version : undefined };
+      const version = health?.ok === true && typeof health.version === "string" ? health.version : undefined;
+      return {
+        origin,
+        complete: response.complete,
+        version,
+        ...(!version && response.diagnostic ? { error: response.error, diagnostic: response.diagnostic } : {}),
+      };
     }
 
     const results = await Promise.all(https.map(check));
@@ -356,7 +436,23 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const known = previous?.status === "unreachable" || entry.threebotUrl || entry.threebotVersion;
     const incomplete = deadline.aborted || identityPending || results.some((result) => !result.complete);
     const status = error || known ? "unreachable" : incomplete ? "unknown" : "not_detected";
-    entry.health = { status, url: error?.origin ?? previous?.url, httpStatus: error?.httpStatus, checkedAt, candidates };
+    const unreachableUrl = error?.origin ?? previous?.url ?? entry.threebotUrl ?? undefined;
+    const bestDiagnostic = status === "unreachable"
+      ? (unreachableUrl ? results.find((result) => result.origin === unreachableUrl && result.diagnostic) : undefined)
+        ?? (error?.diagnostic ? error : undefined)
+        ?? (!unreachableUrl
+          ? results.find((result) => result.diagnostic && (result.diagnostic.category === "cloudflare_access" || result.diagnostic.category === "tls" || result.diagnostic.category === "redirect"))
+            ?? results.find((result) => result.diagnostic && result.diagnostic.category !== "connection_refused" && result.diagnostic.httpStatus !== 404)
+          : undefined)
+      : undefined;
+    entry.health = {
+      status,
+      url: error?.origin ?? previous?.url ?? (!entry.threebotUrl ? bestDiagnostic?.origin : undefined),
+      httpStatus: error?.httpStatus,
+      ...(bestDiagnostic?.error ? { error: bestDiagnostic.error, diagnostic: bestDiagnostic.diagnostic } : {}),
+      checkedAt,
+      candidates,
+    };
   }
 
   function rememberDescriptor(entry: Cached, descriptor: Descriptor) {
@@ -844,6 +940,40 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     return last.value;
   }
 
+  async function pairRequest(targetUrl: URL, init: RequestInit): Promise<{ response: Response; addresses?: Pinned[] }> {
+    if (!testFetch) {
+      const host = normalizedHost(targetUrl.hostname);
+      const addresses = await resolvePeerAddresses(targetUrl, {
+        allowPublic: targetUrl.protocol === "https:" && !isTailnetHost(host) && !isPrivateHost(host),
+        allowLoopback: Boolean(safeOrigin(targetUrl.href)),
+      });
+      const response = await fetchPinnedPeer(targetUrl, init, addresses, { attemptTimeoutMs: 3000, purpose: "t3-pair" });
+      return { response, addresses };
+    }
+    let response: Response;
+    try {
+      response = await testFetch(targetUrl.href, init);
+    } catch (error) {
+      throw formatPeerError(error, { url: targetUrl, purpose: "t3-pair" });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => {});
+      throw formatPeerHttpError({ url: targetUrl, response, purpose: "t3-pair" });
+    }
+    return { response };
+  }
+
+  async function readPairJson(response: Response): Promise<{ json: any; preview: string }> {
+    const text = await readCappedText(response, MAX_DISCOVERY_BODY, undefined, undefined, true).catch(() => "") ?? "";
+    const preview = text.slice(0, 4096);
+    if (!text) return { json: null, preview };
+    try {
+      return { json: JSON.parse(text), preview };
+    } catch {
+      return { json: null, preview };
+    }
+  }
+
   /**
    * Swap a one-time pairing code from the other machine for a session there (T3's own token
    * exchange), and route that machine directly from now on.
@@ -859,23 +989,148 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       ? explicitList
       : [
           ...(links.find((link) => link.environmentId === environmentId)?.urls ?? []),
-          ...(known?.tailscaleHost ? [`https://${known.tailscaleHost}`] : []),
+          ...(known?.tailscaleHost ? serveOrigins(known.tailscaleHost).map((url) => url.origin) : []),
         ];
     const origins = [...new Set(candidates.map(safeOrigin).filter((origin): origin is string => Boolean(origin)))];
     if (!origins.length) throw failure("Threebot doesn't know a secure address for this machine. Enter its HTTPS address.");
-    let lastError = "The machine didn't answer.";
-    for (const origin of origins) {
-      const descriptor: Descriptor | null = await get(origin + "/.well-known/t3/environment", 8000);
-      if (descriptor?.environmentId !== environmentId) { lastError = "That address answers as a different machine."; continue; }
-      const response = await fetcher(origin + "/oauth/token", { method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
-        headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", subject_token: pairing,
-          subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap", requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          client_label: "Threebot", client_device_type: "bot",
-        }) }).catch(() => null);
-      const issued = response?.ok ? await response.json().catch(() => null) : null;
+    const errorScore = (err: Error, verifiedMachine = false): number => {
+      if (verifiedMachine) return 6;
+      if (err instanceof PeerRequestError) {
+        const cat = err.diagnostic.category;
+        if (cat === "cloudflare_access" || cat === "tls" || cat === "redirect") return 5;
+        if (cat === "http_status" || cat === "invalid_response") return 4;
+        if (cat === "timeout" || cat === "dns" || cat === "network") return 3;
+        if (cat === "connection_refused") return 2;
+        return 1;
+      }
+      return 4;
+    };
+    let lastError: Error = failure("The machine didn't answer.", 502);
+    let lastScore = 0;
+    const recordError = (err: Error, verifiedMachine = false) => {
+      const score = errorScore(err, verifiedMachine);
+      if (score > lastScore) {
+        lastError = err;
+        lastScore = score;
+      }
+    };
+
+    // Probe unauthenticated descriptors in parallel so multiple Tailscale Serve ports never stack
+    // sequentially into ~55s failure delays, then send the secret pairing code only to verified origins.
+    const probes = await Promise.all(origins.map(async (origin) => {
+      const descriptorUrl = new URL("/.well-known/t3/environment", origin);
+      let descResult: { response: Response; addresses?: Pinned[] };
+      try {
+        descResult = await pairRequest(descriptorUrl, { redirect: "error", signal: AbortSignal.timeout(8000) });
+      } catch (error) {
+        return {
+          origin,
+          verified: false as const,
+          error: error instanceof Error ? error : formatPeerError(error, { url: descriptorUrl, purpose: "t3-pair" }),
+        };
+      }
+      const { json: descriptor, preview: descPreview } = await readPairJson(descResult.response);
+      if (!descResult.response.ok || !descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+        return {
+          origin,
+          verified: false as const,
+          error: formatPeerHttpError({
+            url: descriptorUrl,
+            response: descResult.response,
+            addresses: descResult.addresses,
+            purpose: "t3-pair",
+            bodyText: descPreview,
+            invalidJson: descResult.response.ok,
+          }),
+        };
+      }
+      const remoteId = (descriptor as Descriptor).environmentId;
+      if (typeof remoteId !== "string" || !remoteId) {
+        const safeUrl = safeDiagnosticUrl(descriptorUrl);
+        const addressFamily = addressFamilyOf(descResult.addresses);
+        const hint = "Another service (such as Threebot or another Tailscale Serve route) may be using this port instead of T3 Code.";
+        return {
+          origin,
+          verified: false as const,
+          error: new PeerRequestError(
+            `That address (${safeUrl}) did not answer as T3 Code (missing environmentId). ${hint}`,
+            {
+              status: 502,
+              code: "INVALID_RESPONSE",
+              diagnostic: {
+                url: safeUrl,
+                ...(addressFamily ? { addressFamily } : {}),
+                category: "invalid_response",
+                httpStatus: descResult.response.status,
+                hint,
+              },
+            },
+          ),
+        };
+      }
+      if (remoteId !== environmentId) {
+        return {
+          origin,
+          verified: false as const,
+          error: failure(`That address (${safeDiagnosticUrl(descriptorUrl)}) answers as a different machine.`, 502),
+        };
+      }
+      return { origin, verified: true as const };
+    }));
+
+    for (const probe of probes) {
+      if (!probe.verified) {
+        recordError(probe.error);
+        continue;
+      }
+      const { origin } = probe;
+      const tokenUrl = new URL("/oauth/token", origin);
+      let tokenResult: { response: Response; addresses?: Pinned[] };
+      try {
+        tokenResult = await pairRequest(tokenUrl, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(15000),
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            subject_token: pairing,
+            subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            client_label: "Threebot",
+            client_device_type: "bot",
+          }),
+        });
+      } catch (error) {
+        recordError(error instanceof Error ? error : formatPeerError(error, { url: tokenUrl, purpose: "t3-pair" }), true);
+        continue;
+      }
+      const { json: issued, preview: tokenPreview } = await readPairJson(tokenResult.response);
       if (typeof issued?.access_token !== "string" || !issued.access_token || /[\r\n]/.test(issued.access_token)) {
-        lastError = response?.status === 400 || response?.status === 401 ? "That pairing code didn't work. Codes are used once and expire quickly; make a new one." : "The machine didn't accept the pairing code.";
+        if (!tokenResult.response.ok && isCloudflareAccessResponse(tokenResult.response, tokenPreview)) {
+          recordError(formatPeerHttpError({
+            url: tokenUrl,
+            response: tokenResult.response,
+            addresses: tokenResult.addresses,
+            purpose: "t3-pair",
+            bodyText: tokenPreview,
+            prefix: "The machine didn't accept the pairing code",
+          }), true);
+          continue;
+        }
+        if (tokenResult.response.status === 400 || tokenResult.response.status === 401) {
+          recordError(failure("That pairing code didn't work. Codes are used once and expire quickly; make a new one.", 502), true);
+          break;
+        }
+        recordError(formatPeerHttpError({
+          url: tokenUrl,
+          response: tokenResult.response,
+          addresses: tokenResult.addresses,
+          purpose: "t3-pair",
+          bodyText: tokenPreview,
+          prefix: "The machine didn't accept the pairing code",
+          invalidJson: tokenResult.response.ok,
+        }), true);
         continue;
       }
       const tokenFile = path.join(path.dirname(routesFile), `${environmentId}.token`);
@@ -888,7 +1143,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       onRoutesChanged?.(environmentId);
       return { environmentId, baseUrl: origin };
     }
-    throw failure(lastError, 502);
+    throw lastError;
   }
 
   /**

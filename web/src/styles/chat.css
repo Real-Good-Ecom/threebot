@@ -29,14 +29,36 @@
 .md ol ol ol { list-style-type: lower-roman; }
 .md li::marker { color: var(--fg-muted); }
 .md li p { white-space: normal; }
-.md .md-link {
+/* Links in messages are underlined: several palettes make the accent the text colour, and colour
+   alone is no cue (WCAG 1.4.1), so a link must never read as plain text. */
+.md-link {
   color: var(--accent);
-  text-decoration: none;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.md .md-link:hover { text-decoration: underline; }
-.md .md-link-pending { opacity: 0.72; cursor: default; }
-.md .md-link-pending:hover { text-decoration: none; }
+.md-link:hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+/* A link in a user's bubble keeps the bubble's own text colour, so it reads on every fill: the
+   default bubble, a Bot-coloured one, light or dark. The underline marks it. */
+.message-link {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.message-link:hover { text-decoration-thickness: 2px; }
+:is(.md-link, .message-link):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px; }
+/* A finger needs more than the glyphs: inline padding grows the tap target without moving the text. */
+@media (pointer: coarse) {
+  a.message-link, .md a.md-link:not(.inline-flex) { padding-block: 4px; }
+}
+.md .md-link-pending { opacity: 0.72; cursor: default; text-decoration-line: none; }
+.md .md-link-pending:hover { text-decoration-line: none; }
 .md .md-image-pending { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--bg-active); color: var(--fg-muted); font-size: 12px; }
 .md strong {
   font-weight: 600;

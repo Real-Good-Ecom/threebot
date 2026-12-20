@@ -13,7 +13,8 @@ import { RemoteAccessPane } from "./RemoteAccessPane";
 import { Group } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
-import { useUsagePeak } from "./useUsagePeak";
+import { useUsageLowestRemaining } from "./useUsagePeak";
+import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
 import { Modal, Spinner } from "./ui";
@@ -252,11 +253,17 @@ function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListStat
   const timezone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rules = s.rules.alwaysAsk.length + s.rules.allowWithoutAsking.length;
   const { signingOut, signOut } = useSignOut();
-  const usagePeak = useUsagePeak();
+  const lowest = useUsageLowestRemaining();
+  const usageDetail = !lowest ? undefined : lowest.description.stale
+    ? t("settings.usage.limitsNeedRefresh")
+    : percentLeftText(lowest.description, t);
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "settings.usage.lowestDetail")
+    : undefined;
   const update = useUpdateNotice();
-  const summary: Record<string, { description?: string; detail?: string }> = {
+  const summary: Record<string, { description?: string; detail?: string; detailTitle?: string }> = {
     general: { detail: `${LOCALE_LIST.find((item) => item.code === locale)?.nativeName ?? locale} · ${timezone}` },
-    usage: { detail: usagePeak === null ? undefined : `${usagePeak}%` },
+    usage: { detail: usageDetail, detailTitle: usageTitle },
     vault: { description: t("settings.vault.desc") },
     permissions: { description: `${s.autoReview !== false ? t("settings.permissions.autoReview") : t("settings.permissions.fullAccess")} · ${rules} rules` },
     models: { description: t("settings.models.desc") },
@@ -303,6 +310,7 @@ function SettingsHomeLink({
   title,
   description,
   detail,
+  detailTitle,
   onClick,
   disabled = false,
 }: {
@@ -310,17 +318,19 @@ function SettingsHomeLink({
   title: string;
   description?: string;
   detail?: string;
+  detailTitle?: string;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button disabled={disabled} onClick={onClick} className="settings-home-row flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-hover">
+    <button disabled={disabled} onClick={onClick} title={detailTitle} className="settings-home-row flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-hover">
       {icon && <span className="shrink-0 text-muted">{icon}</span>}
       <span className="min-w-0 flex-1">
         <span className="block text-[14.5px]">{title}</span>
         {description && <span className="mt-0.5 block text-[13px] leading-5 text-muted">{description}</span>}
       </span>
       {detail && <span className="min-w-0 truncate text-[14px] text-muted">{detail}</span>}
+      {detailTitle && <span className="sr-only"> — {detailTitle}</span>}
       <ChevronRight size={18} className="shrink-0 text-muted" />
     </button>
   );

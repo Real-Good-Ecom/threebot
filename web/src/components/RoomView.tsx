@@ -8,6 +8,7 @@ import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
 import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
+import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
 import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
 import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
@@ -38,13 +39,15 @@ import "../mobile-chat.css";
 type Reply = RoomLine;
 
 /**
- * A link in a room reply: Bot mentions, thread links and web, mail and phone links as before; anything
- * else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
+ * A link in a room reply: Bot mentions, thread links, safe web and mail links (a new tab), app routes and
+ * anchors; anything else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
  */
 function RoomLink({ href, children, node, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
   // This app's own query routes (`/?item=…` board links, `?bot=…`) are links too; its paths are not.
-  if (href && (href.startsWith("bot:") || parseThreadLink(href) || /^\/?\?/.test(href) || /^(https?:|mailto:|tel:)/i.test(href) || href.startsWith("//") || href.startsWith("#"))) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
-  return <>{children}</>;
+  if (href?.startsWith("bot:")) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
+  if (href && parseThreadLink(href)) return <a className="md-link" href={href}>{threadLinkLabel(children)}</a>;
+  // Web and mail links open in a new tab, drawn as links; app routes and anchors stay in the tab.
+  return <SafeMarkdownLink href={href}>{children}</SafeMarkdownLink>;
 }
 
 const ROOM_REPLY_COMPONENTS = { a: RoomLink, img: WorkspaceMessageImage };

@@ -31,6 +31,27 @@ export function blockedResolvedAddress(address: string): boolean {
 }
 
 export type Pinned = { address: string; family: number };
+export type RequestPinnedOptions = {
+  /** Per-family connect attempt timeout for dual-stack Happy Eyeballs (default 2000ms). */
+  attemptTimeoutMs?: number;
+};
+
+/** Deduplicate pinned addresses and prefer IPv4 before IPv6 while preserving dual-stack fallback. */
+export function orderPinnedAddresses(addresses: readonly Pinned[]): Pinned[] {
+  const seen = new Set<string>();
+  const ipv4: Pinned[] = [];
+  const ipv6: Pinned[] = [];
+  const other: Pinned[] = [];
+  for (const entry of addresses) {
+    const key = `${entry.family}:${entry.address.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (entry.family === 4) ipv4.push(entry);
+    else if (entry.family === 6) ipv6.push(entry);
+    else other.push(entry);
+  }
+  return [...ipv4, ...ipv6, ...other];
+}
 
 /** The address to connect to, checked first. Throws a fixed message, never the address. */
 export async function pinAddress(url: URL): Promise<Pinned> {
@@ -65,20 +86,39 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
 }
 
 /** Issue an HTTP request to vetted addresses while preserving the original host and TLS identity. */
-export async function requestPinned(url: URL, init: RequestInit, addresses: readonly Pinned[]): Promise<Response> {
+export async function requestPinned(
+  url: URL,
+  init: RequestInit,
+  addresses: readonly Pinned[],
+  pinnedOptions: RequestPinnedOptions = {},
+): Promise<Response> {
+  // Prefer IPv4 first on dual-stack peers (e.g. Tailscale MagicDNS returning both IPv4 and ULA IPv6)
+  // while keeping every vetted address available for Happy Eyeballs fallback, and use a generous
+  // attempt timeout so Tailscale DERP / WireGuard handshakes are not aborted at Node's 250ms default.
+  const ordered = orderPinnedAddresses(addresses);
+  const rawAttempt = pinnedOptions.attemptTimeoutMs;
+  const attemptTimeoutMs = typeof rawAttempt === "number" && Number.isFinite(rawAttempt)
+    ? Math.max(250, Math.min(10_000, Math.round(rawAttempt)))
+    : 2000;
   // A fresh dispatcher only dials checked addresses, so DNS changes and pooled connections
   // cannot bypass the pin. The original origin still supplies the HTTP Host and TLS name.
   const dispatcher = new Agent({
     connect: {
       autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: attemptTimeoutMs,
       lookup: (_hostname, options, callback) => {
-        const matches = addresses.filter(({ family }) => !options.family || family === options.family);
+        const matches = ordered.filter(({ family }) => !options.family || family === options.family);
+        if (matches.length === 0) {
+          const err = Object.assign(new Error("No vetted address for the requested family."), { code: "ENOTFOUND" });
+          if (options.all) (callback as unknown as (error: Error | null, addresses: Pinned[]) => void)(err, []);
+          else callback(err, "", 0);
+          return;
+        }
         if (options.all) {
           (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, matches);
         } else {
           const first = matches[0];
-          if (first) callback(null, first.address, first.family);
-          else callback(new Error("No vetted address for the requested family."), "", 0);
+          callback(null, first.address, first.family);
         }
       },
     },

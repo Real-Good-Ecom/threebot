@@ -70,6 +70,7 @@ import { QueuedWork } from "./QueuedWork";
 import type { PlanMessage as PlanMessageView } from "./PlanMessage";
 import { ChildApprovals, ForceStop } from "./RunControls";
 import { UserMessageText } from "./UserMessageText";
+import { EXTERNAL_LINK_REL, safeExternalHref } from "../lib/messageLinks";
 import { useChatScroll } from "../lib/chatScroll";
 import { requestEntryId } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
@@ -1058,27 +1059,30 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
       const key = threadKey({ environmentId: reference.environmentId, threadId: reference.threadId });
       return <a className="md-link inline-flex items-baseline gap-1" href={`?environment=${encodeURIComponent(reference.environmentId)}&thread=${encodeURIComponent(reference.threadId)}`} onClick={(e) => { if (e.button === 0 && !e.metaKey && !e.ctrlKey) { e.preventDefault(); selectThread(host, key); } }}>{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}<MachineBadge environmentId={reference.environmentId} className="self-center" /></a>;
     }
-    return <a className="md-link" href={reference.environmentId ? threadLink({ kind: "remote", ...reference, environmentId: reference.environmentId, label: "T3 Code" }) : undefined} target="_blank" rel="noreferrer">{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}</a>;
+    return <a className="md-link" href={reference.environmentId ? threadLink({ kind: "remote", ...reference, environmentId: reference.environmentId, label: "T3 Code" }) : undefined} target="_blank" rel={EXTERNAL_LINK_REL}>{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}</a>;
   }
   if (href?.startsWith("bot:")) return <>{children}</>;
   const boardItem = href && projectsOn ? parseItemLink(href) : null;
   if (boardItem) return <BoardItemChip id={boardItem}>{children}</BoardItemChip>;
   const path = href && workspace ? workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath) : null;
   if (path && workspace) return <button className="text-left underline" onClick={() => workspace.openFile(path, { itemId: workspace.itemId })}>{children}</button>;
-  // Unresolved local paths must never become browser URLs pointing at host files.
-  if (!href || (!/^(https?:|mailto:|tel:)/i.test(href) && !href.startsWith("//") && !href.startsWith("#"))) return <>{children}</>;
-  if (href && isExecutorUrl(href, executorUrl)) {
+  // Unresolved local paths must never become browser URLs pointing at host files, and only a safe web or
+  // mail address (no `javascript:`, no credentials hiding the host) opens in a new tab.
+  const external = href ? safeExternalHref(href) : null;
+  if (!href || (!external && !/^tel:/i.test(href) && !href.startsWith("#"))) return <>{children}</>;
+  if (!external) return <a className="md-link" href={href}>{children}</a>;
+  if (isExecutorUrl(external, executorUrl)) {
     const label = String(Array.isArray(children) ? children.join("") : (children ?? "")).replace(/^connect\s+/i, "") || "app";
     const fallbackLink = (
-      <a className="md-link" href={href} target="_blank" rel="noreferrer">
+      <a className="md-link" href={external} target="_blank" rel={EXTERNAL_LINK_REL}>
         <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />{children}
       </a>
     );
-    return <ExecutorConnectCard url={href} name={label} loading={fallbackLink} failed={fallbackLink} />;
+    return <ExecutorConnectCard url={external} name={label} loading={fallbackLink} failed={fallbackLink} />;
   }
   return (
-    <a className="md-link" href={href} target="_blank" rel="noreferrer">
-      {/^https?:/i.test(href) && <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />}{children}
+    <a className="md-link" href={external} target="_blank" rel={EXTERNAL_LINK_REL}>
+      {/^https?:/i.test(external) && <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />}{children}
     </a>
   );
 }

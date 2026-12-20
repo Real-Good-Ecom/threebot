@@ -1,6 +1,7 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
-import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, Settings, ThreadMeta, ThreadPreview } from "./types";
+import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, PeerDiagnostic, Settings, ThreadMeta, ThreadPreview } from "./types";
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
+import { isPeerDiagnostic } from "../../../shared/peer-diagnostics.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
 export type TeamRole = "admin" | "member" | "viewer";
@@ -39,6 +40,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...(typeof body.targetEnvironmentId === "string" ? { targetEnvironmentId: body.targetEnvironmentId } : {}),
     ...(typeof body.targetLabel === "string" ? { targetLabel: body.targetLabel } : {}),
     ...(typeof body.requestedModel === "string" ? { requestedModel: body.requestedModel } : {}),
+    ...(isPeerDiagnostic(body.diagnostic) ? { diagnostic: body.diagnostic } : {}),
   });
   return body as T;
 }
@@ -351,10 +353,10 @@ export const api = {
     req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
   snapshotBot: (slug: string) =>
     req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),
-  clusterStatus: () => req<ClusterPrimaryAddress & { enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
+  clusterStatus: () => req<ClusterPrimaryAddress & { enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null; lastDiagnostic?: PeerDiagnostic | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
   clusterCreateJoinCode: () => req<ClusterPrimaryAddress & { code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
-  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
-  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
+  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
+  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
   clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
   me: (signal?: AbortSignal) => req<{ teamMode: boolean; user: TeamUserInfo }>("/api/me", { signal, cache: "no-store" }),
   teamRoster: (signal?: AbortSignal) => req<{ teamMode: boolean; members: TeamRosterMember[] }>("/api/team/roster", { signal, cache: "no-store" }),

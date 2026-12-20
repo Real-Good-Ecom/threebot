@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createMachines, machineStatus, pairedRoutesFile, safeOrigin, type PeerLink } from "./machines.mts";
 import { createEnvironmentRouter } from "./environment-routes.mts";
+import { PeerRequestError } from "./peer-network.mts";
 
 const LOCAL = { environmentId: "this-mac", label: "Air M5", serverVersion: "0.1.9", platform: { machine: "laptop" }, capabilities: { peerLinks: true } };
 const link = (environmentId: string, label: string, status: PeerLink["status"], urls = [`https://${environmentId}.ts.net`]): PeerLink =>
@@ -907,4 +908,237 @@ test("fresh health waits for an ordinary lookup then checks Threebot again", asy
   assert.equal((await ordinary).machines[1].threebotStatus, "detected");
   assert.equal((await fresh).machines[1].threebotStatus, "unreachable");
   assert.equal(calls, 3);
+});
+
+test("pair surfaces transport, TLS, and Cloudflare Access diagnostics instead of wrong-machine and falls back across Tailscale Serve ports", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-pair-diag-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const secretCode = "PAIRING-SECRET-TOKEN-999";
+
+  // 1. Transport error during descriptor fetch reports specific timeout diagnostic, not "different machine"
+  const timeoutMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    listLinks: async () => [link("win", "Windows", "reachable", [`https://${windowsHost}:8443`])],
+    fetcher: async (url) => {
+      if (url === `https://${windowsHost}:8443/.well-known/t3/environment`) {
+        throw new TypeError("fetch failed", {
+          cause: new AggregateError([
+            Object.assign(new Error("connect ETIMEDOUT 100.72.10.11:8443"), { code: "ETIMEDOUT", address: "100.72.10.11" }),
+            Object.assign(new Error("connect ENETUNREACH fd7a:115c:a1e0::10:8443"), { code: "ENETUNREACH", address: "fd7a:115c:a1e0::10" }),
+          ]),
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  await assert.rejects(timeoutMachines.pair("win", secretCode), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "timeout");
+    assert.equal(err.diagnostic.addressFamily, "IPv4+IPv6");
+    assert.equal(err.diagnostic.errorCode, "ETIMEDOUT");
+    assert.doesNotMatch(err.message, /different machine/i);
+    assert.doesNotMatch(err.message, /100\.72\.10\.11|fd7a:115c:a1e0::10|PAIRING-SECRET-TOKEN-999/);
+    return true;
+  });
+
+  // 2. Cloudflare Access 302 during token exchange surfaces cloudflare_access and never leaks code
+  const cfMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    listLinks: async () => [link("win", "Windows", "reachable", [`https://${windowsHost}:8443`])],
+    fetcher: async (url) => {
+      if (url === `https://${windowsHost}:8443/.well-known/t3/environment`) return Response.json(windows);
+      if (url === `https://${windowsHost}:8443/oauth/token`) {
+        return new Response(null, { status: 302, headers: { location: "https://org.cloudflareaccess.com/cdn-cgi/access/login/t3?token=abc" } });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  await assert.rejects(cfMachines.pair("win", secretCode), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "cloudflare_access");
+    assert.equal(err.diagnostic.cloudflareAccess, true);
+    assert.equal(err.diagnostic.httpStatus, 302);
+    assert.equal(err.diagnostic.redirectTarget, "https://org.cloudflareaccess.com");
+    assert.doesNotMatch(err.message, /PAIRING-SECRET-TOKEN-999/);
+    return true;
+  });
+
+  // 3. When T3 Code lives on Tailscale Serve port :8443 instead of :443, pair discovers and pairs it via tailscaleHost
+  const serve8443 = `https://${windowsHost}:8443`;
+  const serveNet = network({ [serve8443]: windows });
+  const serveMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    tailscalePeers: async () => [windowsPeer],
+    listLinks: async () => [link("win", "Windows", "reachable", [])],
+    fetcher: serveNet.fetcher,
+  });
+  assert.deepEqual(await serveMachines.pair("win", "GOODCODE"), { environmentId: "win", baseUrl: serve8443 });
+
+  // 4. 404 or non-T3 JSON (missing environmentId) on :443 wins over ECONNREFUSED on other Serve ports
+  const refused = () => new TypeError("fetch failed", {
+    cause: Object.assign(new Error("connect ECONNREFUSED 100.72.10.11:9443"), { code: "ECONNREFUSED", address: "100.72.10.11" }),
+  });
+  const wrongJsonMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    tailscalePeers: async () => [windowsPeer],
+    listLinks: async () => [link("win", "Windows", "reachable", [])],
+    fetcher: async (url) => {
+      if (url === `https://${windowsHost}/.well-known/t3/environment`) return Response.json({ ok: true, version: "0.1.61" });
+      throw refused();
+    },
+  });
+  await assert.rejects(wrongJsonMachines.pair("win", secretCode), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "invalid_response");
+    assert.match(err.message, /did not answer as T3 Code/i);
+    assert.doesNotMatch(err.message, /different machine/i);
+    return true;
+  });
+
+  const notFoundMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    tailscalePeers: async () => [windowsPeer],
+    listLinks: async () => [link("win", "Windows", "reachable", [])],
+    fetcher: async (url) => {
+      if (url === `https://${windowsHost}/.well-known/t3/environment`) return new Response("not found", { status: 404 });
+      throw refused();
+    },
+  });
+  await assert.rejects(notFoundMachines.pair("win", secretCode), (err: unknown) => {
+    assert.ok(err instanceof PeerRequestError);
+    assert.equal(err.diagnostic.category, "http_status");
+    assert.equal(err.diagnostic.httpStatus, 404);
+    assert.match(err.message, /Another service/i);
+    return true;
+  });
+
+  // 5. Genuine wrong environmentId on :443 wins over ECONNREFUSED on later Serve ports
+  const differentMachines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    listLinks: async () => [link("win", "Windows", "reachable", [`https://${windowsHost}`, `https://${windowsHost}:9443`])],
+    fetcher: async (url) => {
+      if (url === `https://${windowsHost}/.well-known/t3/environment`) return Response.json({ environmentId: "other-box" });
+      throw refused();
+    },
+  });
+  await assert.rejects(differentMachines.pair("win", secretCode), /answers as a different machine/i);
+
+  // 6. autoPair with relay-first URLs stops after a verified 401 token rejection instead of re-sending the one-time code
+  const tokenPosts: string[] = [];
+  const autoPairReject = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    listLinks: async () => [{ ...link("win", "Windows", "reachable", [relay, `https://${windowsHost}`]), access: "full-access" }],
+    pairClient: async () => ({
+      type: "credential",
+      environmentId: "win",
+      label: "Windows",
+      urls: [relay, `https://${windowsHost}`],
+      credential: "EXPIRED-CODE",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+    }),
+    fetcher: async (url) => {
+      if (url.endsWith("/.well-known/t3/environment")) return Response.json(windows);
+      if (url.endsWith("/oauth/token")) {
+        tokenPosts.push(url);
+        return new Response("{}", { status: 401 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  await assert.rejects(autoPairReject.autoPair("win"), /pairing code didn't work/i);
+  assert.deepEqual(tokenPosts, [`${relay}/oauth/token`]);
+});
+
+test("discovery bounds 403 error preview reads instead of buffering unbounded response bodies", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-403-cap-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [relay]: windows }, { [gateway]: "0.1.61" });
+  let mode: "ok" | "big-403" = "ok";
+  let chunksPulled = 0;
+  let cancelled = false;
+  const machines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    tailscalePeers: async () => [windowsPeer],
+    listLinks: async () => [link("win", "Windows", "reachable", [relay, gateway])],
+    fetcher: async (url, init) => {
+      if (mode === "big-403" && url === `${gateway}/api/health`) {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunksPulled++;
+            controller.enqueue(new Uint8Array(4096).fill(65));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+      }
+      return net.fetcher(url, init);
+    },
+  });
+  assert.equal((await machines.list()).machines[1].threebotStatus, "detected");
+  mode = "big-403";
+  const [, unreachable] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(unreachable.threebotStatus, "unreachable");
+  assert.equal(unreachable.threebotDiagnostic?.category, "cloudflare_access");
+  assert.ok(chunksPulled <= 2, `expected capped preview read, pulled ${chunksPulled} chunks`);
+  assert.equal(cancelled, true, "stream cancelled after preview cap");
+});
+
+test("probeThreebot attaches structured diagnostics to unreachable gateways and clears them on recovery", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-health-diag-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [relay]: windows }, { [gateway]: "0.1.61" });
+  let mode: "ok" | "tls" | "502" = "ok";
+  const machines = createMachines({
+    ...windowsDiscovery,
+    appDir,
+    tailscalePeers: async () => [windowsPeer],
+    listLinks: async () => [link("win", "Windows", "reachable", [relay, gateway])],
+    fetcher: async (url, init) => {
+      if (url === `${gateway}/api/health`) {
+        if (mode === "tls") {
+          throw new TypeError("fetch failed", {
+            cause: Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" }),
+          });
+        }
+        if (mode === "502") return new Response(null, { status: 502 });
+      }
+      return net.fetcher(url, init);
+    },
+  });
+  const [, healthy] = (await machines.list()).machines;
+  assert.equal(healthy.threebotStatus, "detected");
+  assert.equal(healthy.threebotError, undefined);
+  assert.equal(healthy.threebotDiagnostic, undefined);
+
+  mode = "tls";
+  const [, tlsDown] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(tlsDown.threebotStatus, "unreachable");
+  assert.equal(tlsDown.threebotDiagnostic?.category, "tls");
+  assert.equal(tlsDown.threebotDiagnostic?.errorCode, "DEPTH_ZERO_SELF_SIGNED_CERT");
+  assert.match(tlsDown.threebotError ?? "", /TLS handshake failed/);
+
+  mode = "502";
+  const [, badGw] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(badGw.threebotStatus, "unreachable");
+  assert.equal(badGw.threebotHttpStatus, 502);
+  assert.equal(badGw.threebotDiagnostic?.category, "http_status");
+  assert.equal(badGw.threebotDiagnostic?.httpStatus, 502);
+
+  mode = "ok";
+  const [, recovered] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(recovered.threebotStatus, "detected");
+  assert.equal(recovered.threebotError, undefined);
+  assert.equal(recovered.threebotDiagnostic, undefined);
 });

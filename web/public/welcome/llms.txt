@@ -9,7 +9,7 @@ Threebot does not sell AI subscriptions or host your data. Everything runs on yo
 ## Key facts
 
 - **Category:** Open-source, self-hosted personal AI agents app (messaging PWA + Node gateway on top of T3 Code)
-- **Latest version:** 0.1.61 (see https://github.com/swk-tools/threebot/releases/latest)
+- **Latest version:** 0.1.62 (see https://github.com/swk-tools/threebot/releases/latest)
 - **License:** MIT (independent project, not affiliated with or endorsed by T3 Tools Inc.)
 - **Price:** Free. No Threebot account or paid tier; you use your existing AI subscriptions or local models
 - **Website:** https://threebot.dev/

@@ -27,7 +27,9 @@ export function BotLink({ href, children, node, ...rest }: ComponentPropsWithout
   const slug = href?.startsWith("bot:") ? href.slice(4) : null;
   const bot = slug ? Object.values(bots).find((candidate) => candidate.slug === slug) : null;
   if (bot) return <BotMention bot={bot} />;
-  return <a {...rest} href={href}>{children}</a>;
+  // A Bot that isn't here (renamed, deleted) is its name; `bot:` is no address to open.
+  if (slug !== null) return <>{children}</>;
+  return <a {...rest} className="md-link" href={href}>{children}</a>;
 }
 
 /**

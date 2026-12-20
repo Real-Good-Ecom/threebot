@@ -12,9 +12,10 @@ import {
   machineRouteLabel, nodeAddressChecks, peerSyncChecks, phoneAddress, recommendConnection, tailscaleChecks, unknownAccess,
   type CheckStatus, type ClusterState, type ConnectionKind, type RemoteVia, type SetupCheck,
 } from "../lib/remoteSetup";
+import type { PeerDiagnostic } from "../lib/types";
 import { loadMachines, refreshBots, saveSettings, toast, useApp } from "../store";
 import { HelpTip } from "./HelpTip";
-import { PairControl } from "./MachinePairing";
+import { extractPeerDiagnostic, PairControl, PeerDiagnosticMeta } from "./MachinePairing";
 import { QrCode } from "./QrCode";
 import { Modal, Pill, Spinner } from "./ui";
 
@@ -126,6 +127,8 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinDiagnostic, setJoinDiagnostic] = useState<PeerDiagnostic | null>(null);
 
   const refreshGen = useRef(0);
   const accessGenRef = useRef(0);
@@ -540,6 +543,8 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
             : <form className="space-y-2" aria-label="Join another node" onSubmit={(event) => { event.preventDefault(); void act("join", async () => {
               const mutGen = ++clusterMutationGen.current;
               clusterMutationsInFlight.current += 1;
+              setJoinError(null);
+              setJoinDiagnostic(null);
               try {
                 const result = await api.clusterJoin(peerUrl.trim(), codeInput.trim());
                 if (mutGen === clusterMutationGen.current && mounted.current) {
@@ -548,6 +553,12 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
                 }
                 toast(result.synced.error ? `Joined, but the first sync failed: ${result.synced.error}` : "Joined Threebot failover cluster");
                 void refreshBots();
+              } catch (error) {
+                if (mutGen === clusterMutationGen.current && mounted.current) {
+                  setJoinError(message(error, "Couldn't join node"));
+                  setJoinDiagnostic(extractPeerDiagnostic(error));
+                }
+                throw error;
               } finally {
                 clusterMutationsInFlight.current = Math.max(0, clusterMutationsInFlight.current - 1);
               }
@@ -555,13 +566,17 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
             }); }}>
               <p className="text-[12.5px] leading-5 text-muted"><DeviceBadge device="this" /> Paste the address and code from the primary's <strong>Generate join code</strong> panel. If joining fails, make a fresh code there and check the address opens in a browser on this computer.</p>
               {candidates.length > 0 && <div className="flex flex-wrap gap-2">
-                {candidates.map(({ machine, url }) => <Pill key={machine.environmentId} variant={peerUrl === url ? "primary" : "soft"} onClick={() => setPeerUrl(url)}>{machine.label} · <span className="break-all font-mono">{url}</span></Pill>)}
+                {candidates.map(({ machine, url }) => <Pill key={machine.environmentId} variant={peerUrl === url ? "primary" : "soft"} onClick={() => { setPeerUrl(url); setJoinError(null); setJoinDiagnostic(null); }}>{machine.label} · <span className="break-all font-mono">{url}</span></Pill>)}
               </div>}
-              <input type="url" aria-label="Primary node's address" value={peerUrl} onChange={(event) => setPeerUrl(event.target.value)} placeholder="https://nas.tail1234.ts.net:8443" className="settings-input w-full" />
-              <input aria-label="Join code from the primary" value={codeInput} onChange={(event) => setCodeInput(event.target.value)} placeholder="TB-XXXXXX-XXXXXX-XXXXXX" className="settings-input w-full font-mono" />
+              <input type="url" aria-label="Primary node's address" value={peerUrl} onChange={(event) => { setPeerUrl(event.target.value); setJoinError(null); setJoinDiagnostic(null); }} placeholder="https://nas.tail1234.ts.net:8443" className="settings-input w-full" />
+              <input aria-label="Join code from the primary" value={codeInput} onChange={(event) => { setCodeInput(event.target.value); setJoinError(null); setJoinDiagnostic(null); }} placeholder="TB-XXXXXX-XXXXXX-XXXXXX" className="settings-input w-full font-mono" />
+              {joinError && <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] leading-5 text-danger">
+                <div className="break-words">{joinError}</div>
+                <PeerDiagnosticMeta diagnostic={joinDiagnostic} />
+              </div>}
               <div className="flex gap-2">
                 <Pill type="submit" disabled={busy !== null || !peerUrl.trim() || !codeInput.trim()}>{busy === "join" ? "Joining…" : "Join"}</Pill>
-                <Pill variant="ghost" onClick={() => setJoining(false)}>Cancel</Pill>
+                <Pill variant="ghost" onClick={() => { setJoining(false); setJoinError(null); setJoinDiagnostic(null); }}>Cancel</Pill>
               </div>
             </form>}
         </div>

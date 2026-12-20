@@ -8,6 +8,7 @@ import { createGatewayCluster } from "./gateway-cluster.mts";
 import { createMachineRoutes } from "./routes/machines.mts";
 import { createEventStream } from "./routes/events.mts";
 import { errorBody } from "./gateway-http.mts";
+import { formatPeerError } from "./peer-network.mts";
 import { targetModelError } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
 
@@ -372,4 +373,16 @@ test("gateway error bodies serialize the model error code and target machine", (
     targetEnvironmentId: "env-air",
     targetLabel: "Air M5",
   });
+  const peerErr = formatPeerError(
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ETIMEDOUT 100.72.10.11:8443"), { code: "ETIMEDOUT", address: "100.72.10.11" }),
+    }),
+    { url: "https://win-pc.tail1234.ts.net:8443/api/cluster/redeem", addresses: [{ address: "100.72.10.11", family: 4 }, { address: "fd7a:115c:a1e0::10", family: 6 }] },
+  );
+  const peerBody = errorBody(peerErr);
+  assert.equal(peerBody.code, "ETIMEDOUT");
+  assert.equal(peerBody.diagnostic?.category, "timeout");
+  assert.equal(peerBody.diagnostic?.addressFamily, "IPv4+IPv6");
+  assert.equal(peerBody.diagnostic?.url, "https://win-pc.tail1234.ts.net:8443/api/cluster/redeem");
+  assert.doesNotMatch(JSON.stringify(peerBody), /100\.72\.10\.11|fd7a:115c:a1e0::10/);
 });

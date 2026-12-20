@@ -9,7 +9,7 @@
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot
-- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.61)
+- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.62)
 - License: MIT. Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc., xAI, OpenClaw, or Nous Research.
 
 ---
@@ -513,6 +513,28 @@ Not sure whether you need remote access, machine linking or node sync? [Remote c
 - **Quick-tunnel links change on restart.** After a restart, scan the new QR code; on iPhone you may need to add it to the Home Screen and allow notifications again. Tailscale or your own domain avoid this.
 
 Something not working? [Troubleshooting](troubleshooting.md) covers push, sign-in and connection problems.
+
+#### FAQ
+
+##### How do I use self-hosted T3 Code Bots from my phone without opening router ports?
+
+Turn on Tailscale or a Cloudflare link in **Settings → Remote access**. Both connect out from your computer, so there is no port to forward on your router. Tailscale keeps the address private to your own devices; a Cloudflare link works anywhere and asks for your Threebot password; your own domain with [Cloudflare Access](cloudflare-access.md) adds Google sign-in.
+
+##### Do I need an App Store app on iPhone or Android?
+
+No. On iPhone or iPad, open the link in Safari and add it to the Home Screen (push needs iOS 16.4 or later); on Android, install it from Chrome. Native [iPhone](mobile-ios.md#7-native-iphone-app-beta) and [Android](mobile-android.md#6-native-android-app-beta) apps are in early beta for testers, but the Home Screen app is the one to use every day.
+
+##### Do my T3 Code Bots keep running when I lock my phone?
+
+Yes. The Bots, T3 Code and Threebot run on your computer or server, and the phone only shows the conversation and sends your messages and approvals. Push notifications tell you when a Bot needs you or a routine has news, as long as that computer stays awake.
+
+##### How is Threebot's phone app different from using T3 Code's own client?
+
+Threebot is a messaging app built around Bots: each Bot is one long-lived T3 Code thread with a face, memory and routines. On the phone you get Rooms where several Bots talk, a Work inbox of everything waiting on you, approval cards, a live view of a Bot's browser you can take over, and the encrypted Vault for logins. Every Bot is still a normal T3 Code thread you can open in T3 Code.
+
+##### Is the connection private and encrypted?
+
+Yes. Every option uses HTTPS: Tailscale lets only devices on your own tailnet in, a Cloudflare link asks for your Threebot password, and your own domain with Cloudflare Access asks for Google sign-in. Chats and memory stay on your computer, because Threebot has no relay or server of its own; with a Cloudflare link or domain, traffic passes through Cloudflare's network like any Cloudflare-proxied site.
 
 ---
 
@@ -1302,6 +1324,24 @@ It compares the repository's last push and its most recently updated issue or pu
 - Turn this into a weekly changelog draft with the **Release Notes Herald** template in the [catalog](https://threebot.dev/catalog/?tab=templates&item=release-notes-herald).
 - Read the digest on your phone: [Use T3 Code from your phone](phone-access.md).
 - Everything routines can do: [Routines](routines.md).
+
+#### FAQ
+
+##### Can the digest Bot change anything in my repository?
+
+The prompt only reads and tells the Bot never to comment, merge, push or edit. That is an instruction, not a sandbox: the Bot has whatever access its GitHub sign-in has. For a hard limit, sign `gh` in with a fine-grained token that can only read that repository.
+
+##### What happens on days when nothing changed?
+
+The Bot replies with one short line ending in `(pass)`. Threebot records the run as **Passed quietly** and sends no push notification. An optional gate script can skip quiet runs before a model starts, so they spend no tokens.
+
+##### Do I need a GitHub token or an AI API key?
+
+No. The Bot reads GitHub with your own sign-in, through the GitHub app in **Settings → Apps** or the `gh` CLI, and runs on the Claude, Codex or Gemini subscription you already use with T3 Code. See [Use your existing subscriptions](existing-subscriptions.md).
+
+##### Can one digest cover several repositories or run on another schedule?
+
+Yes. List several repositories in place of `OWNER/REPO`, or create one routine per repository. Change the time or days by asking the Bot, or edit the schedule in **Bot Details → Routines**.
 
 ---
 

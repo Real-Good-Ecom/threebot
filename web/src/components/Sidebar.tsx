@@ -8,7 +8,8 @@ import { ProfileSwitcher } from "./ProfileSwitcher";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
-import { useUsagePeak } from "./useUsagePeak";
+import { useUsageLowestRemaining } from "./useUsagePeak";
+import { lowestUsageDetailTitle, percentLeftText, type PercentLeftKeys } from "../lib/usageLabels";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
@@ -27,6 +28,14 @@ import { prefetchIntent } from "../lib/prefetchIntent";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type TranslateFn } from "../i18n";
+
+const NAV_PERCENT_LEFT_KEYS: PercentLeftKeys = {
+  percent: "nav.usagePercentLeft",
+  subOne: "nav.usageSubOneLeft",
+  low: "settings.usage.low",
+  staleValue: "settings.usage.lastReported",
+  awaiting: "settings.usage.awaitingRefresh",
+};
 
 function preview(bot: Bot, status: BotStatus, t: TranslateFn) {
   const s = useApp.getState();
@@ -736,7 +745,13 @@ function lifecycleItems(thread: ThreadShell | undefined, t: TranslateFn): MenuIt
 /** Mounted only while open, so usage is read when asked for rather than for the whole session. */
 function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
   const t = useT();
-  const usagePeak = useUsagePeak();
+  const lowest = useUsageLowestRemaining();
+  const usageDetail = !lowest ? undefined : lowest.description.stale
+    ? t("nav.limitsNeedRefresh")
+    : percentLeftText(lowest.description, t, NAV_PERCENT_LEFT_KEYS);
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "nav.usageLowestDetail", NAV_PERCENT_LEFT_KEYS)
+    : undefined;
   return (
     <Menu
       x={x}
@@ -744,7 +759,7 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
       onClose={onClose}
       items={[
         { label: t("nav.settings"), icon: <SettingsIcon size={14} />, onSelect: () => openDialog("settings") },
-        { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usagePeak === null ? undefined : t("nav.usagePercentUsed", { percent: usagePeak }), chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
+        { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usageDetail, title: usageTitle, chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
         { label: t("nav.apps"), icon: <LayoutGrid size={14} />, onSelect: openApps },
         { label: t("nav.getMobileApp"), icon: <Smartphone size={14} />, onSelect: () => openDialog("mobile") },
         { label: t("settings.updates.whatsNew"), icon: <Sparkles size={14} />, onSelect: () => window.dispatchEvent(new Event("threebot:open-whats-new")) },
