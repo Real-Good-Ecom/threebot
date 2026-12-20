@@ -8,6 +8,30 @@ export type TeamRole = "admin" | "member" | "viewer";
 export type TeamUserInfo = { id: string; email: string | null; name: string; role: TeamRole; source: "owner" | "tailscale" | "cloudflare" };
 export type TeamRosterMember = { handle: string; name: string; role: TeamRole };
 export type TeamPresenceEntry = { id: string; name: string; role: TeamRole; scope: string; lastSeenAt: number };
+export type SpaceSharedMemoryMode = "global" | "space" | "none";
+export type TeamSpace = {
+  id: string;
+  name: string;
+  description: string;
+  members?: string[];
+  bots: string[];
+  rooms: string[];
+  projectAreas: string[];
+  sharedMemoryMode: SpaceSharedMemoryMode;
+  isolateBots: boolean;
+  updatedAt: string;
+};
+export type TeamSpaceInput = {
+  id?: string;
+  name?: string;
+  description?: string;
+  members?: string[];
+  bots?: string[];
+  rooms?: string[];
+  projectAreas?: string[];
+  sharedMemoryMode?: SpaceSharedMemoryMode;
+  isolateBots?: boolean;
+};
 type ClusterPrimaryAddress = { primaryUrl?: string | null; primaryUrlAccess?: "private" | "public" | "unverified" | null };
 
 async function session(): Promise<Session> {
@@ -358,7 +382,7 @@ export const api = {
   clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
   clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
   clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
-  me: (signal?: AbortSignal) => req<{ teamMode: boolean; user: TeamUserInfo }>("/api/me", { signal, cache: "no-store" }),
+  me: (signal?: AbortSignal) => req<{ teamMode: boolean; user: TeamUserInfo; spacesActive?: boolean; spaces?: TeamSpace[] }>("/api/me", { signal, cache: "no-store" }),
   teamRoster: (signal?: AbortSignal) => req<{ teamMode: boolean; members: TeamRosterMember[] }>("/api/team/roster", { signal, cache: "no-store" }),
   teamPresence: (scope?: string, signal?: AbortSignal) => {
     const query = scope ? `?scope=${encodeURIComponent(scope)}` : "";
@@ -366,6 +390,10 @@ export const api = {
   },
   sendTeamPresence: (input: { scope?: string; leave?: boolean }) =>
     req<{ teamMode: boolean; online: TeamPresenceEntry[] }>("/api/team/presence", { method: "POST", body: JSON.stringify(input) }),
+  teamSpaces: (signal?: AbortSignal) => req<{ teamMode: boolean; spacesActive: boolean; spaces: TeamSpace[] }>("/api/team/spaces", { signal, cache: "no-store" }),
+  createTeamSpace: (input: TeamSpaceInput) => req<{ space: TeamSpace }>("/api/team/spaces", { method: "POST", body: JSON.stringify(input) }),
+  updateTeamSpace: (id: string, patch: TeamSpaceInput) => req<{ space: TeamSpace }>(`/api/team/spaces/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteTeamSpace: (id: string) => req<{ deleted: string }>(`/api/team/spaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 /** The JSON request helper `api` uses, shared with modules that own their own routes. */

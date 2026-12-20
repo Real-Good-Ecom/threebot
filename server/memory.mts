@@ -21,6 +21,8 @@ export type MemorySnapshot = {
   shared: string;
   revision: string;
   sharedRevision: string;
+  /** True when Space isolation disabled shared memory for this Bot. */
+  sharedDisabled?: boolean;
   truncated: { bot: boolean; shared: boolean };
 };
 
@@ -59,16 +61,22 @@ async function readIfExists(file: string): Promise<string> {
 }
 
 /** Read both files, bounded for the prompt. */
-export async function readSnapshot({ botDir, sharedFile, limits = {} }: { botDir: string; sharedFile: string; limits?: Partial<MemoryLimits> }): Promise<MemorySnapshot> {
+export async function readSnapshot({ botDir, sharedFile, limits = {} }: { botDir: string; sharedFile: string | null; limits?: Partial<MemoryLimits> }): Promise<MemorySnapshot> {
   const merged = { ...MEMORY_LIMITS, ...limits };
-  const [botRaw, sharedRaw] = await Promise.all([readIfExists(memoryFilePath(botDir, sharedFile, "bot")), readIfExists(sharedFile)]);
+  const [botRaw, sharedRaw] = await Promise.all([
+    readIfExists(memoryFilePath(botDir, sharedFile ?? "", "bot")),
+    sharedFile ? readIfExists(sharedFile) : Promise.resolve(""),
+  ]);
   const bot = clipSnapshot(sanitizeMemoryText(botRaw), merged.snapshotBotLines, merged.snapshotBotChars, "memory/MEMORY.md");
-  const shared = clipSnapshot(sanitizeMemoryText(sharedRaw), merged.snapshotSharedLines, merged.snapshotSharedChars, "the shared memory file");
+  const shared = sharedFile
+    ? clipSnapshot(sanitizeMemoryText(sharedRaw), merged.snapshotSharedLines, merged.snapshotSharedChars, "the shared memory file")
+    : { text: "", truncated: false };
   return {
     bot: bot.text,
     shared: shared.text,
     revision: revisionOf(botRaw),
-    sharedRevision: revisionOf(sharedRaw),
+    sharedRevision: sharedFile ? revisionOf(sharedRaw) : "disabled",
+    ...(sharedFile === null ? { sharedDisabled: true } : {}),
     truncated: { bot: bot.truncated, shared: shared.truncated },
   };
 }
@@ -76,6 +84,17 @@ export async function readSnapshot({ botDir, sharedFile, limits = {} }: { botDir
 /** The `<memory>` block inside `AGENTS.md`. Memory is data; the delimiters make that explicit. */
 export function renderMemoryBlock(snapshot: MemorySnapshot): string {
   if (!snapshot.shared.trim() && !snapshot.bot.trim()) return "";
+  if (snapshot.sharedDisabled) {
+    return [
+      "<memory>",
+      "### Shared memory",
+      "- (disabled by Space isolation)",
+      "",
+      "### This Bot (memory/MEMORY.md)",
+      snapshot.bot.trim() || "- (nothing saved yet)",
+      "</memory>",
+    ].join("\n");
+  }
   return [
     "<memory>",
     "### Shared by all Bots",
@@ -94,11 +113,14 @@ export function memorySignature(snapshot: MemorySnapshot): string {
 
 /** Both files for the Memory tab, whole, with how much of each a new session loads. */
 /** `botPath` is how the Memory tab names the Bot's file: inside its folder, `.bot/` for a Bot made from a project. */
-export async function readMemoryFiles({ botDir, sharedFile, botPath = "memory/MEMORY.md" }: { botDir: string; sharedFile: string; botPath?: string }): Promise<{ bot: MemoryFile; shared: MemoryFile }> {
-  const [bot, shared] = await Promise.all([readIfExists(memoryFilePath(botDir, sharedFile, "bot")), readIfExists(sharedFile)]);
+export async function readMemoryFiles({ botDir, sharedFile, botPath = "memory/MEMORY.md" }: { botDir: string; sharedFile: string | null; botPath?: string }): Promise<{ bot: MemoryFile; shared: MemoryFile }> {
+  const [bot, shared] = await Promise.all([
+    readIfExists(memoryFilePath(botDir, sharedFile ?? "", "bot")),
+    sharedFile ? readIfExists(sharedFile) : Promise.resolve(""),
+  ]);
   return {
     bot: { path: botPath, text: bot, revision: revisionOf(bot), snapshot: measureMemorySnapshot(bot, "bot") },
-    shared: { path: ".botapp/shared-memory.md", text: shared, revision: revisionOf(shared), snapshot: measureMemorySnapshot(shared, "shared") },
+    shared: { path: sharedFile ? ".botapp/shared-memory.md" : "(disabled by Space isolation)", text: shared, revision: revisionOf(shared), snapshot: measureMemorySnapshot(shared, "shared") },
   };
 }
 

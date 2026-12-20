@@ -99,6 +99,12 @@ function useRoomMenu() {
 export function RoomsSection({ large = false }: { large?: boolean }) {
   const t = useT();
   const rooms = useApp((s) => s.rooms);
+  const teamSpaces = useApp((s) => s.teamSpaces);
+  const activeSpaceId = useApp((s) => s.activeSpaceId);
+  const activeSpace = useMemo(
+    () => (activeSpaceId ? teamSpaces.find((space) => space.id === activeSpaceId) ?? null : null),
+    [teamSpaces, activeSpaceId],
+  );
   const settings = useApp((s) => s.settings);
   const selectedRoom = useApp((s) => s.selectedRoom);
   const page = useApp((s) => s.page);
@@ -121,7 +127,10 @@ export function RoomsSection({ large = false }: { large?: boolean }) {
   }, [collapsed]);
 
   const { pinned, groups, empty, total } = useMemo(() => {
-    const all = Object.values(rooms).sort((a, b) => (b.lastActivityAt ?? b.lastTurnAt ?? "").localeCompare(a.lastActivityAt ?? a.lastTurnAt ?? "") || a.name.localeCompare(b.name));
+    const spaceRoomSet = activeSpace ? new Set(activeSpace.rooms) : null;
+    const all = Object.values(rooms)
+      .filter((room) => !spaceRoomSet || spaceRoomSet.has(room.id))
+      .sort((a, b) => (b.lastActivityAt ?? b.lastTurnAt ?? "").localeCompare(a.lastActivityAt ?? a.lastTurnAt ?? "") || a.name.localeCompare(b.name));
     const pinnedRooms = all.filter((room) => room.pinned);
     const rest = all.filter((room) => !room.pinned);
     const order = [...(settings?.sections ?? [])];
@@ -132,7 +141,7 @@ export function RoomsSection({ large = false }: { large?: boolean }) {
     const unassigned = rest.filter((room) => !room.section || !order.includes(room.section));
     if (unassigned.length) grouped.push({ name: grouped.length ? "Unassigned" : "", unassigned: grouped.length > 0, rooms: unassigned });
     return { pinned: pinnedRooms, groups: grouped, empty: all.length === 0, total: all.length };
-  }, [rooms, settings?.sections]);
+  }, [rooms, settings?.sections, activeSpace]);
 
   const selected = (room: RoomSummary) => page === "room" && selectedRoom === room.id;
   const unread = (room: RoomSummary) => !selected(room) && !!room.lastActivityAt && (!roomSeen[room.id] || room.lastActivityAt > roomSeen[room.id]);

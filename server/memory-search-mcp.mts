@@ -38,7 +38,16 @@ const toolError = (text: string): ToolResult => ({ content: [{ type: "text", tex
  * `sharedFile` is `.botapp/shared-memory.md`, the file every Bot reads; `context.botFor` comes from
  * the bot MCP server and is what scopes the search to the caller's own memory.
  */
-export function createMemorySearchTools({ sharedFile, log = (_line: string) => {} }: { sharedFile: string; log?: (line: string) => void }) {
+export function createMemorySearchTools({
+  sharedFile,
+  resolveSharedFile,
+  log = (_line: string) => {},
+}: {
+  sharedFile: string;
+  /** Optional per-Bot shared-memory resolver for Space isolation (`null` disables shared memory). */
+  resolveSharedFile?: (botSlug: string) => Promise<string | null> | string | null;
+  log?: (line: string) => void;
+}) {
   return async function callMemorySearchTool(
     name: string,
     args: ToolArgs = {},
@@ -58,13 +67,15 @@ export function createMemorySearchTools({ sharedFile, log = (_line: string) => {
       // A Bot made from a project keeps its memory in `.bot/`, so the paths it reads say so.
       const botDir = bot.adopted ? bot.dataDir : (bot.dataDir ?? bot.workspaceRoot);
       if (!botDir) return toolError("This Bot has no folder to search.");
+      const resolvedShared = resolveSharedFile ? await resolveSharedFile(bot.slug) : sharedFile;
       const found = await searchBotMemory({
         botDir,
-        sharedFile,
+        sharedFile: resolvedShared,
         query: args.query,
         scope: args.scope,
         limit: args.limit,
         displayPrefix: bot.adopted ? ".bot/memory" : "memory",
+        sharedDisplayPath: resolvedShared && resolvedShared !== sharedFile ? ".botapp/space/shared-memory.md" : ".botapp/shared-memory.md",
       });
       log(`memory: ${bot.slug} searched ${found.searchedFiles} file(s) for "${found.query.replace(/\s+/gu, " ")}" (${found.totalMatches} match(es))`);
       return toolJson(found);

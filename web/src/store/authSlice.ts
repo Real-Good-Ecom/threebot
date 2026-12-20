@@ -78,7 +78,12 @@ async function loadTeamIdentity() {
     void loadVault();
     return;
   }
-  set({ teamMode: me.teamMode === true, teamUser: me.user ?? null });
+  set({
+    teamMode: me.teamMode === true,
+    teamUser: me.user ?? null,
+    teamSpaces: Array.isArray(me.spaces) ? me.spaces : [],
+    teamSpacesActive: me.spacesActive === true,
+  });
   if (me.teamMode) {
     const roster = await api.teamRoster().catch(() => null);
     if (roster?.members) set({ teamRoster: roster.members });

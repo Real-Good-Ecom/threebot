@@ -27,6 +27,8 @@ import { verifyWorkspaceFiles } from "../file-verify.mts";
 import { writeInside } from "../fs-safe.mts";
 import { readInstructionSize, type InstructionsTarget } from "../instructions.mts";
 import type { MemoryTidyFrequency } from "../memory-tidy.mts";
+import type { TeamUser } from "../team-auth.mts";
+import { allowedBotSlugsForUser, sharedMemoryFileForBot, type TeamSpace } from "../team-spaces.mts";
 
 const ENVIRONMENT_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const badRequest = (message: string) => Object.assign(new Error(message), { status: 400 });
@@ -95,6 +97,9 @@ export function createBotRoutes({
   getTimeZone,
   managedSkillPaths,
   projectBotSkills,
+  teamMode = false,
+  resolveUser,
+  getSpaces,
 }: {
   appDir: string;
   listBots: () => Promise<Bot[]>;
@@ -116,7 +121,7 @@ export function createBotRoutes({
   botBadgePng: (bot: Bot) => Promise<Buffer | { png: Buffer; fallback: boolean }>;
   avatarBodyLimit: number;
   codingWorkPatch: (value: unknown) => any;
-  readMemoryFiles: (opts: { botDir: string; sharedFile: string; botPath?: string }) => Promise<Record<string, unknown>>;
+  readMemoryFiles: (opts: { botDir: string; sharedFile: string | null; botPath?: string }) => Promise<Record<string, unknown>>;
   listMemoryNotes: (botDir: string) => Promise<string[]>;
   readMemoryNote: (botDir: string, name: string) => Promise<string | null>;
   saveMemoryFile: (opts: { botDir: string; sharedFile: string; scope: "shared" | "bot"; text: unknown; expectedRevision: unknown; source?: "user" | "automated" }) => Promise<{ ok: boolean; code?: string; [key: string]: unknown }>;
@@ -146,8 +151,38 @@ export function createBotRoutes({
   managedSkillPaths?: (bot: Bot) => Promise<ManagedSkillPath[]>;
   /** Projects imported canonical skills into harness folders before the new Bot starts. */
   projectBotSkills?: (bot: Bot) => Promise<void>;
+  /** Team Mode + Space scoping options. */
+  teamMode?: boolean;
+  resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  getSpaces?: () => Promise<TeamSpace[]>;
 }) {
   const router = createRouter();
+  const spacesDir = path.join(appDir, "spaces");
+  const defaultSharedMemory = path.join(appDir, "shared-memory.md");
+
+  /** Returns null when caller is unrestricted, a Set of allowed Bot slugs when scoped, or `"denied"` when caller cannot be verified. */
+  const resolveAllowedBots = async (req: IncomingMessage): Promise<Set<string> | null | "denied"> => {
+    if (!teamMode || !resolveUser || !getSpaces) return null;
+    const caller = await resolveUser(req);
+    if (!caller) return "denied";
+    const spaces = await getSpaces();
+    return allowedBotSlugsForUser(spaces, caller, true);
+  };
+
+  const assertBotAllowed = async (req: IncomingMessage, res: ServerResponse, slug: string): Promise<boolean> => {
+    const allowed = await resolveAllowedBots(req);
+    if (allowed === null) return true;
+    if (allowed === "denied" || !allowed.has(slug.trim().toLowerCase())) {
+      send(res, 403, { error: "You do not have access to this Bot's Space." }, { "cache-control": "no-store" });
+      return false;
+    }
+    return true;
+  };
+
+  const resolveSharedFile = async (slug: string): Promise<string | null> => {
+    if (!getSpaces) return defaultSharedMemory;
+    return sharedMemoryFileForBot(await getSpaces(), slug, defaultSharedMemory, spacesDir);
+  };
 
   router.put("/api/main-bot", async ({ req, res }) => {
     requireJson(req);
@@ -157,27 +192,58 @@ export function createBotRoutes({
     return send(res, 200, { bots }, { "cache-control": "no-store" });
   });
 
-  router.get("/api/bot-map", async ({ res }) => {
-    return send(res, 200, await botMapRead(), { "cache-control": "no-store" });
+  router.get("/api/bot-map", async ({ req, res }) => {
+    const allowed = await resolveAllowedBots(req);
+    if (allowed === "denied") return send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" });
+    const raw = await botMapRead();
+    if (!allowed || !raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return send(res, 200, raw, { "cache-control": "no-store" });
+    }
+    const data = raw as Record<string, unknown>;
+    const filtered: Record<string, unknown> = { ...data };
+    if (Array.isArray(data.bots)) {
+      filtered.bots = data.bots.filter((entry) => entry && typeof entry === "object" && allowed.has(String((entry as { slug?: unknown }).slug ?? "").toLowerCase()));
+    }
+    if (Array.isArray(data.nodes)) {
+      filtered.nodes = data.nodes.filter((entry) => entry && typeof entry === "object" && allowed.has(String((entry as { slug?: unknown; id?: unknown }).slug ?? (entry as { id?: unknown }).id ?? "").toLowerCase()));
+    }
+    if (Array.isArray(data.edges)) {
+      filtered.edges = data.edges.filter((edge) => {
+        if (!edge || typeof edge !== "object") return false;
+        const e = edge as { from?: unknown; to?: unknown; source?: unknown; target?: unknown };
+        const a = String(e.from ?? e.source ?? "").toLowerCase();
+        const b = String(e.to ?? e.target ?? "").toLowerCase();
+        return allowed.has(a) && allowed.has(b);
+      });
+    }
+    return send(res, 200, filtered, { "cache-control": "no-store" });
   });
 
-  router.get("/api/bots", async ({ res }) => {
-    return send(res, 200, { bots: await listBots() }, { "cache-control": "private, no-cache" });
+  router.get("/api/bots", async ({ req, res }) => {
+    const allowed = await resolveAllowedBots(req);
+    if (allowed === "denied") return send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" });
+    const all = await listBots();
+    const bots = allowed ? all.filter((bot) => allowed.has(bot.slug.toLowerCase())) : all;
+    return send(res, 200, { bots }, { "cache-control": "private, no-cache" });
   });
 
-  router.get("/api/memory", async ({ res, url }) => {
-    const bot = await getBot(url.searchParams.get("slug") ?? "");
+  router.get("/api/memory", async ({ req, res, url }) => {
+    const slug = url.searchParams.get("slug") ?? "";
+    if (!(await assertBotAllowed(req, res, slug))) return;
+    const bot = await getBot(slug);
     if (!bot) return send(res, 404, { error: "Bot not found" });
-    const files = await readMemoryFiles({ botDir: bot.dataDir, sharedFile: path.join(appDir, "shared-memory.md"), botPath: bot.adopted ? ".bot/memory/MEMORY.md" : undefined });
+    const sharedFile = await resolveSharedFile(bot.slug);
+    const files = await readMemoryFiles({ botDir: bot.dataDir, sharedFile, botPath: bot.adopted ? ".bot/memory/MEMORY.md" : undefined });
     // Memory is copied into the instructions file, so the tab warns when that file grows long enough to be cut.
     const instructionsSize = await readInstructionSize(instructionsTarget(bot)).catch(() => null);
-    return send(res, 200, { ...files, tidyPrompt: memoryTidyPrompt(bot), ...(instructionsSize ? { instructionsSize } : {}) }, { "cache-control": "no-store" });
+    return send(res, 200, { ...files, ...(sharedFile === null ? { sharedDisabled: true } : {}), tidyPrompt: memoryTidyPrompt(bot), ...(instructionsSize ? { instructionsSize } : {}) }, { "cache-control": "no-store" });
   });
 
-  router.get(/^\/api\/bots\/([^/]+)\/memory\/notes(?:\/([^/]+))?$/u, async ({ res, match }) => {
+  router.get(/^\/api\/bots\/([^/]+)\/memory\/notes(?:\/([^/]+))?$/u, async ({ req, res, match }) => {
     let slug: string, name: string | undefined;
     try { slug = decodeURIComponent(match![1]); name = match![2] === undefined ? undefined : decodeURIComponent(match![2]); }
     catch { return send(res, 400, { error: "Invalid path" }); }
+    if (!(await assertBotAllowed(req, res, slug))) return;
     const bot = await getBot(slug);
     if (!bot) return send(res, 404, { error: "Bot not found" });
     if (name === undefined) return send(res, 200, { notes: await listMemoryNotes(bot.dataDir) }, { "cache-control": "private, no-cache" });
@@ -207,8 +273,10 @@ export function createBotRoutes({
     return send(res, 200, { frequency, task: result.task }, { "cache-control": "no-store" });
   });
 
-  router.get("/api/instructions", async ({ res, url }) => {
-    const bot = await getBot(url.searchParams.get("slug") ?? "");
+  router.get("/api/instructions", async ({ req, res, url }) => {
+    const slug = url.searchParams.get("slug") ?? "";
+    if (!(await assertBotAllowed(req, res, slug))) return;
+    const bot = await getBot(slug);
     if (!bot) return send(res, 404, { error: "Bot not found" });
     return send(res, 200, await loadInstructions(bot), { "cache-control": "no-store" });
   });
@@ -232,10 +300,15 @@ export function createBotRoutes({
     const body = await readBody(req);
     const bot = await getBot(String(body?.slug ?? ""));
     if (!bot) return send(res, 404, { error: "Bot not found" });
+    const scope = body?.scope === "shared" ? "shared" : "bot";
+    const sharedFile = await resolveSharedFile(bot.slug);
+    if (scope === "shared" && !sharedFile) {
+      return send(res, 403, { error: "Shared memory is disabled for this Bot's Space." }, { "cache-control": "no-store" });
+    }
     const result = await saveMemoryFile({
       botDir: bot.dataDir,
-      sharedFile: path.join(appDir, "shared-memory.md"),
-      scope: body?.scope === "shared" ? "shared" : "bot",
+      sharedFile: sharedFile ?? defaultSharedMemory,
+      scope,
       text: body?.text,
       expectedRevision: body?.expectedRevision,
       source: "user",
@@ -282,7 +355,8 @@ export function createBotRoutes({
     });
   }
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/export$/, async ({ res, match, url }) => {
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/export$/, async ({ req, res, match, url }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const bot = await getBot(match![1]);
     if (!bot) return send(res, 404, { error: "Bot not found" });
     // A Bot hosted on another machine keeps its files there; a copy from here would be stale.
@@ -368,7 +442,8 @@ export function createBotRoutes({
     return send(res, 200, { bot: bot.slug, files }, { "cache-control": "no-store" });
   });
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/budget$/, async ({ res, match }) => {
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/budget$/, async ({ req, res, match }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const bot = await getBot(match![1]);
     if (!bot) return send(res, 404, { error: "Bot not found" });
     const timeZone = (getTimeZone ? await getTimeZone().catch(() => "") : "")
@@ -411,7 +486,8 @@ export function createBotRoutes({
   });
 
   // The still and the animation it was made from: one hashed name, one folder, two content types.
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.(png|webp)$/, async ({ res, path: p, match }) => {
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.(png|webp)$/, async ({ req, res, path: p, match }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const webp = match![3] === "webp";
     const read = webp ? readAvatarAnimation : readAvatarImage;
     const candidates = [await getBot(match![1]), ...await archivedBotIdentities(path.join(appDir, "trash"))].filter((b): b is NonNullable<typeof b> => b?.slug === match![1]);
@@ -425,17 +501,20 @@ export function createBotRoutes({
     return send(res, 404, { error: "not found" });
   });
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\.png$/, async ({ res, match }) => {
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\.png$/, async ({ req, res, match }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const bot = await getBot(match![1]);
     return bot ? await sendBotImage(res, botFace(bot)) : send(res, 404, { error: "not found" });
   });
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/badge\.png$/, async ({ res, match }) => {
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/badge\.png$/, async ({ req, res, match }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const bot = await getBot(match![1]);
     return bot ? await sendBotImage(res, botBadgePng(bot)) : send(res, 404, { error: "not found" });
   });
 
-  router.get(/^\/api\/bots\/([^/]+)$/, async ({ res, match }) => {
+  router.get(/^\/api\/bots\/([^/]+)$/, async ({ req, res, match }) => {
+    if (!(await assertBotAllowed(req, res, match![1]))) return;
     const b = await getBot(match![1]);
     return b ? send(res, 200, b) : send(res, 404, { error: "not found" });
   });

@@ -6,6 +6,7 @@ import { createLoginLimiter, type LoginLimiter } from "../auth-limiter.mts";
 import { tr } from "../i18n.mts";
 import { safeEqual } from "../safe-equal.mts";
 import type { TeamUser } from "../team-auth.mts";
+import { spacesForUser, toPublicSpace, type TeamSpace } from "../team-spaces.mts";
 import { createRouter, type SendFn } from "./router.mts";
 
 const DEVICE_COOKIE = "bot_device";
@@ -29,6 +30,7 @@ export function createAuthRoutes({
   getLocale,
   teamMode = false,
   resolveUser,
+  getSpaces,
 }: {
   cookieName: string;
   makeSession: () => string;
@@ -50,6 +52,8 @@ export function createAuthRoutes({
   teamMode?: boolean;
   /** Optional verified caller identity resolver for `/api/me`. */
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  /** Optional Team Spaces reader for `/api/me`. */
+  getSpaces?: () => Promise<TeamSpace[]>;
 }) {
   function clientIp(req: IncomingMessage) {
     const peer = req.socket.remoteAddress ?? "?";
@@ -131,7 +135,10 @@ export function createAuthRoutes({
         ? { id: "owner", email: null, name: "Owner", role: "admin", source: "owner" }
         : null;
     if (!user) return send(res, 401, { error: "login required" }, { "cache-control": "no-store" });
-    return send(res, 200, { teamMode: Boolean(teamMode), user }, { "cache-control": "no-store" });
+    const allSpaces = getSpaces ? await getSpaces().catch(() => []) : [];
+    const visible = spacesForUser(allSpaces, user, Boolean(teamMode));
+    const spaces = user.role === "admin" ? visible : visible.map(toPublicSpace);
+    return send(res, 200, { teamMode: Boolean(teamMode), user, spacesActive: allSpaces.length > 0, spaces }, { "cache-control": "no-store" });
   });
 
   router.any("/api/logout", ({ res }) => {

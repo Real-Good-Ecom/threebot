@@ -15,6 +15,7 @@ import { launchRoomThread, resolveMemberLaunch, type LaunchDefaults, type RoomBo
 import { t3CauseHas } from "./t3-transient.mts";
 import { canApprove, canSend, toTurnSender, type TeamConfig, type TeamUser } from "./team-auth.mts";
 import { parseHumanMentions, teamRosterFromConfig } from "./team-presence.mts";
+import { canRoomMixBots, canUserAccessRoom, type TeamSpace } from "./team-spaces.mts";
 import { isMemberSafeRuntimeMode } from "./team-ws-guard.mts";
 import type { RoomEngine, RoomMessage } from "./room-turn.mts";
 
@@ -44,7 +45,7 @@ export type MemberView = RoomBotView & {
 };
 export type RoomView = Omit<Room, "members" | "formerMembers"> & { members: MemberView[]; formerMembers: MemberView[] };
 
-export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, teamMode = false, teamConfig, resolveUser, send, readBody, requireJson, checkOrigin, log = () => {} }: {
+export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, teamMode = false, teamConfig, resolveUser, getSpaces, send, readBody, requireJson, checkOrigin, log = () => {} }: {
   rooms: RoomsStore;
   engine: RoomEngine;
   /** The same T3 client the engine uses. `dispatch` deletes a room's threads. */
@@ -66,6 +67,8 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
   teamConfig?: TeamConfig;
   /** Optional verified caller identity resolver used for Team Mode RBAC and turn sender attribution. */
   resolveUser?: (req: Req) => Promise<TeamUser | null> | TeamUser | null;
+  /** Optional Team Spaces reader for per-Space Room visibility and mechanical Bot isolation. */
+  getSpaces?: () => Promise<TeamSpace[]>;
   send: (res: Res, status: number, body: unknown, headers?: Record<string, string>) => void;
   readBody: (req: Req, limit?: number) => Promise<any>;
   requireJson: (req: Req) => void;
@@ -192,26 +195,32 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
 
       try {
         let caller: TeamUser | null = null;
+        if (resolveUser && (write || (teamMode && getSpaces))) {
+          caller = await resolveUser(req);
+        }
         if (write) {
           requireJson(req);
           if (!checkOrigin(req)) return send(res, 403, { error: "forbidden origin" }), true;
-          if (resolveUser) {
-            caller = await resolveUser(req);
-            if (caller && !canSend(caller)) {
-              const error = action === "messages" ? "Viewers cannot send room messages." : "Viewers cannot modify rooms.";
-              return send(res, 403, { error }), true;
-            }
+          if (caller && !canSend(caller)) {
+            const error = action === "messages" ? "Viewers cannot send room messages." : "Viewers cannot modify rooms.";
+            return send(res, 403, { error }), true;
           }
           if (teamMode && !caller) {
             return send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" }), true;
           }
+        } else if (teamMode && getSpaces && !caller) {
+          return send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" }), true;
         }
+        const spaces = getSpaces ? await getSpaces() : [];
 
         if (rest === "" || rest === "/") {
           if (method === "GET") {
             // One roster per request: the sidebar used to reconcile every Bot once per room.
             const roster = await bySlug();
-            const list = await rooms.list();
+            const allRooms = await rooms.list();
+            const list = teamMode && caller && spaces.length > 0
+              ? allRooms.filter((candidate) => canUserAccessRoom(spaces, caller!, true, candidate))
+              : allRooms;
             return send(res, 200, { rooms: await Promise.all(list.map((candidate) => summary(candidate, roster))) }, { "cache-control": "no-store" }), true;
           }
           if (method === "POST") {
@@ -221,6 +230,12 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
             const body = (await readBody(req)) ?? {};
             const roster = await bySlug();
             const members = validateMembers(body.members, [...roster.values()]);
+            if (spaces.length > 0) {
+              const mix = canRoomMixBots(spaces, members.map((bot) => bot.slug));
+              if (!mix.allowed) {
+                return send(res, 403, { error: mix.reason ?? "Room cannot mix Bots across isolated Spaces." }, { "cache-control": "no-store" }), true;
+              }
+            }
             const created = await rooms.create({ ...body, members });
             const launched = await launchMembers(created, members.map((bot) => bot.slug), roster);
             return send(res, 201, { room: await view(launched, roster) }, { "cache-control": "no-store" }), true;
@@ -231,6 +246,9 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
         if (!id) return send(res, 404, { error: "no such room" }), true;
         const room = await rooms.get(id);
         if (!room) return send(res, 404, { error: "no such room" }), true;
+        if (teamMode && caller && spaces.length > 0 && !canUserAccessRoom(spaces, caller, true, room)) {
+          return send(res, 403, { error: "You do not have access to this Room's Space." }, { "cache-control": "no-store" }), true;
+        }
         const roster = await bySlug();
 
         if (!action) {
@@ -241,6 +259,12 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
             }
             const body = (await readBody(req)) ?? {};
             const members = Array.isArray(body.members) ? validateMembers(body.members, [...roster.values()]) : null;
+            if (members && spaces.length > 0) {
+              const mix = canRoomMixBots(spaces, members.map((bot) => bot.slug));
+              if (!mix.allowed) {
+                return send(res, 403, { error: mix.reason ?? "Room cannot mix Bots across isolated Spaces." }, { "cache-control": "no-store" }), true;
+              }
+            }
             const updated = await rooms.update(id, { ...body, ...(members ? { members } : {}) });
             const pending = updated.members.filter((member) => !member.threadId).map((member) => member.slug);
             const launched = pending.length > 0 ? await launchMembers(updated, pending, roster) : updated;

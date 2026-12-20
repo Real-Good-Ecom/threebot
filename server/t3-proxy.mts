@@ -9,7 +9,14 @@ import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BY
 import type { HttpError } from "./routes/router.mts";
 import { createThrottledLog } from "./t3-transient.mts";
 import type { TeamUser } from "./team-auth.mts";
-import { evaluateT3WsFrameLive, type DeniedWsRpc } from "./team-ws-guard.mts";
+import {
+  evaluateT3WsFrameLive,
+  filterT3UpstreamWsFrame,
+  INTERRUPTED_STREAM_SENTINEL,
+  SPACE_FILTERED_STREAM_TAGS,
+  type DeniedWsRpc,
+  type TeamWsSpaceScope,
+} from "./team-ws-guard.mts";
 
 // Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
 const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
@@ -113,12 +120,13 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
 /** Chats are text and shrink about 7×. Without context takeover, short messages go out as they are. */
 const chatWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD, perMessageDeflate: { serverNoContextTakeover: true, clientNoContextTakeover: true } });
 
-export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment, teamMode = false, resolveUser, resolveThreadRuntimeMode, onDenied }: {
+export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment, teamMode = false, resolveUser, resolveThreadRuntimeMode, resolveSpaceScope, onDenied }: {
   authed: (req: IncomingMessage) => Promise<boolean>;
   resolveEnvironment: (environmentId: string | null) => Promise<EnvironmentTarget>;
   teamMode?: boolean;
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
   resolveThreadRuntimeMode?: (environmentId: string | null, threadId: string) => Promise<string | null>;
+  resolveSpaceScope?: (user: TeamUser) => Promise<TeamWsSpaceScope | null>;
   onDenied?: (entry: { user: TeamUser; denied: DeniedWsRpc }) => void;
 }) {
   let route;
@@ -137,8 +145,22 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
   try { environment = await resolveEnvironment(route.environmentId); } catch (error) {
     socket.end(`HTTP/1.1 ${(error as HttpError).status ?? 502} Environment unavailable\r\nConnection: close\r\n\r\n`); return;
   }
-  // Preview browser stream is strictly read-only for every non-admin in Team Mode (blocks interactive input).
-  if (isPreview) return proxyPreviewStream(req, socket, head, url, environment, Boolean(teamMode && caller && caller.role !== "admin"));
+  // Preview browser stream is strictly read-only for every non-admin in Team Mode (blocks interactive input)
+  // and Space-scoped to the caller's allowed threads when Team Spaces are active.
+  if (isPreview) {
+    if (teamMode && caller && caller.role !== "admin" && resolveSpaceScope) {
+      const scope = await resolveSpaceScope(caller).catch(() => ({ active: true, threadIds: new Set<string>(), projectIds: new Set<string>() }));
+      if (scope?.active) {
+        const previewThreadId = url.searchParams.get("threadId")?.trim() ?? "";
+        if (!previewThreadId || !scope.threadIds.has(previewThreadId)) {
+          onDenied?.({ user: caller, denied: { tag: "preview.stream", reason: "You do not have access to this thread's preview stream." } });
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          return socket.destroy();
+        }
+      }
+    }
+    return proxyPreviewStream(req, socket, head, url, environment, Boolean(teamMode && caller && caller.role !== "admin"));
+  }
   chatWss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/ws");
     target.searchParams.set("orchestrationProtocol", "2");
@@ -147,7 +169,41 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
     const safeCreatedThreads = new Set<string>();
+    const trackedStreams = new Map<string, string>();
+    let cachedSpaceScope: TeamWsSpaceScope | null = null;
+    let cachedSpaceScopeAt = 0;
+    const SPACE_SCOPE_TTL_MS = 2_000;
+    const currentSpaceScope = async (): Promise<TeamWsSpaceScope | null> => {
+      if (!resolveSpaceScope || !caller) return null;
+      const now = Date.now();
+      if (cachedSpaceScope && now - cachedSpaceScopeAt < SPACE_SCOPE_TTL_MS) return cachedSpaceScope;
+      cachedSpaceScope = await resolveSpaceScope(caller).catch(() => ({ active: true, threadIds: new Set<string>(), projectIds: new Set<string>() }));
+      cachedSpaceScopeAt = now;
+      return cachedSpaceScope;
+    };
     let guardChain = Promise.resolve();
+    let upstreamChain = Promise.resolve();
+    const recordTrackedFrames = (rawMsg: string) => {
+      try {
+        const parsed = JSON.parse(rawMsg);
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of list) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          if (rec._tag === "Request" && typeof rec.tag === "string") {
+            const tag = rec.tag.trim();
+            const id = rec.id !== undefined && rec.id !== null ? String(rec.id).trim() : "";
+            if (id && SPACE_FILTERED_STREAM_TAGS.has(tag)) trackedStreams.set(id, tag);
+          } else if (rec._tag === "Interrupt") {
+            const id = rec.requestId !== undefined && rec.requestId !== null ? String(rec.requestId).trim() : "";
+            // Never delete on Interrupt: mark interrupted so any late-flushed chunks are dropped fail-closed.
+            if (id) trackedStreams.set(id, INTERRUPTED_STREAM_SENTINEL);
+          }
+        }
+      } catch {
+        // Ignore unparseable frames
+      }
+    };
     upstream.on("open", () => {
       upstreamErrors.recover(`chat:${environment.baseUrl}`, "upstream ws: T3 answers again");
       for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
@@ -168,19 +224,38 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
           onDenied?.({ user: caller, denied: { tag: "<binary>", reason: "Binary WebSocket frame rejected for non-admin user." } });
           return;
         }
+        const spaceScope = await currentSpaceScope();
         const checked = await evaluateT3WsFrameLive(raw as string, caller, true, {
           resolveThreadRuntimeMode: resolveThreadRuntimeMode
             ? (threadId) => resolveThreadRuntimeMode(route.environmentId, threadId)
             : undefined,
           safeCreatedThreads,
+          spaceScope,
         });
         for (const refusal of checked.denied) onDenied?.({ user: caller, denied: refusal });
         for (const rejection of checked.rejections) sendWithin(client, rejection, MAX_CLIENT_BUFFERED_BYTES);
         if (checked.forward === null) return;
+        recordTrackedFrames(checked.forward);
         forwardUpstream(checked.forward);
       }).catch(() => {});
     });
-    upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
+    upstream.on("message", (data, isBinary) => {
+      if (!teamMode || !caller || caller.role === "admin" || !resolveSpaceScope) {
+        sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES);
+        return;
+      }
+      upstreamChain = upstreamChain.then(async () => {
+        if (client.readyState !== WebSocket.OPEN && client.readyState !== WebSocket.CONNECTING) return;
+        const scope = await currentSpaceScope();
+        if (isBinary) {
+          // Fail closed: drop binary upstream frames when Space scoping is active.
+          if (!scope?.active) sendWithin(client, data, MAX_CLIENT_BUFFERED_BYTES);
+          return;
+        }
+        const filtered = filterT3UpstreamWsFrame(data.toString(), scope, trackedStreams, safeCreatedThreads);
+        if (filtered !== null) sendWithin(client, filtered, MAX_CLIENT_BUFFERED_BYTES);
+      }).catch(() => {});
+    });
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
     upstream.on("error", (e) => { upstreamErrors.warn(`chat:${environment.baseUrl}`, `upstream ws error ${e.message}`); closeBoth(); });

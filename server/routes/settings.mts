@@ -310,6 +310,7 @@ export function createSettingsRoutes({
   onAgentsMdChanged,
   isHttps,
   resolveUser,
+  resolveAllowedThreadIds,
   send,
   readBody,
   requireJson,
@@ -351,6 +352,8 @@ export function createSettingsRoutes({
   onAgentsMdChanged: () => Promise<void>;
   isHttps: (req: IncomingMessage) => boolean;
   resolveUser?: (req: IncomingMessage) => Promise<TeamUser | null>;
+  /** Optional Team Space thread scope for non-admins: `null` means unrestricted. */
+  resolveAllowedThreadIds?: (req: IncomingMessage) => Promise<ReadonlySet<string> | null>;
   send: SendFn;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
@@ -545,7 +548,15 @@ export function createSettingsRoutes({
 
   router.post("/api/thread-previews", async ({ req, res }) => {
     requireJson(req);
-    return send(res, 200, { previews: await threadPreviews((await readBody(req))?.stamps) }, { "cache-control": "no-store" });
+    const body = await readBody(req);
+    let stamps = body?.stamps;
+    if (resolveAllowedThreadIds && stamps && typeof stamps === "object" && !Array.isArray(stamps)) {
+      const allowed = await resolveAllowedThreadIds(req);
+      if (allowed) {
+        stamps = Object.fromEntries(Object.entries(stamps as Record<string, unknown>).filter(([tid]) => allowed.has(tid)));
+      }
+    }
+    return send(res, 200, { previews: await threadPreviews(stamps) }, { "cache-control": "no-store" });
   });
 
   router.get("/api/site-icon", async ({ res, url }) => {
@@ -560,14 +571,29 @@ export function createSettingsRoutes({
     });
   });
 
-  router.get("/api/thread-meta", async ({ res, url }) => {
+  router.get("/api/thread-meta", async ({ req, res, url }) => {
+    const thread = url.searchParams.get("thread") as string;
+    if (resolveAllowedThreadIds) {
+      const allowed = await resolveAllowedThreadIds(req);
+      if (allowed && (!thread || !allowed.has(thread))) {
+        return send(res, 403, { error: "You do not have access to this thread's Space." }, { "cache-control": "no-store" });
+      }
+    }
     // A missing thread id is refused by threadMeta.get's own check.
-    return send(res, 200, await threadMeta.get(url.searchParams.get("thread") as string), { "cache-control": "no-store" });
+    return send(res, 200, await threadMeta.get(thread), { "cache-control": "no-store" });
   });
 
   router.post("/api/thread-meta/reactions", async ({ req, res }) => {
     requireJson(req);
-    return send(res, 200, await threadMeta.toggleReaction(await readBody(req)));
+    const body = await readBody(req);
+    if (resolveAllowedThreadIds) {
+      const allowed = await resolveAllowedThreadIds(req);
+      const thread = typeof body?.thread === "string" ? body.thread : typeof body?.threadId === "string" ? body.threadId : "";
+      if (allowed && (!thread || !allowed.has(thread))) {
+        return send(res, 403, { error: "You do not have access to this thread's Space." }, { "cache-control": "no-store" });
+      }
+    }
+    return send(res, 200, await threadMeta.toggleReaction(body));
   });
 
   router.post("/api/thread-meta/voice-calls", async ({ req, res }) => {

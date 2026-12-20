@@ -3,11 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type GatewayEventName = "bots" | "rooms" | "machines" | "mcp" | "setup" | "feedback" | "drafts" | "failover" | "routine-handoffs" | "presence";
 
+export type EventStreamFilter = (event: GatewayEventName, data: unknown) => Promise<boolean> | boolean;
+
 export function createEventStream({ heartbeatMs = 25_000 }: { heartbeatMs?: number } = {}) {
-  const streams = new Set<ServerResponse>();
+  const streams = new Map<ServerResponse, EventStreamFilter | null>();
   const closers = new Map<ServerResponse, () => void>();
 
-  function handle(req: IncomingMessage, res: ServerResponse) {
+  function handle(req: IncomingMessage, res: ServerResponse, filter: EventStreamFilter | null = null) {
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform",
@@ -16,7 +18,7 @@ export function createEventStream({ heartbeatMs = 25_000 }: { heartbeatMs?: numb
       "x-content-type-options": "nosniff",
     });
     res.write("retry: 3000\n\n");
-    streams.add(res);
+    streams.set(res, filter);
     const beat = setInterval(() => {
       try { res.write(": keep-alive\n\n"); } catch { /* stream closing */ }
     }, heartbeatMs);
@@ -38,8 +40,18 @@ export function createEventStream({ heartbeatMs = 25_000 }: { heartbeatMs?: numb
   function emit(event: GatewayEventName, data: unknown = {}) {
     if (!streams.size) return;
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of streams) {
-      try { res.write(payload); } catch { /* stream closing */ }
+    for (const [res, filter] of streams) {
+      if (!filter) {
+        try { res.write(payload); } catch { /* stream closing */ }
+        continue;
+      }
+      void Promise.resolve(filter(event, data))
+        .then((allowed) => {
+          if (allowed && streams.has(res)) {
+            try { res.write(payload); } catch { /* stream closing */ }
+          }
+        })
+        .catch(() => { /* fail closed on filter error */ });
     }
   }
 

@@ -1,6 +1,8 @@
 // The Projects board as tools on the Bots' own MCP server ("bot"). Every change a Bot makes
 // here appears on the user's open Projects page straight away, labelled with the Bot's name.
 import { FIELD_NAMES, KINDS, LINK_TYPES, PRIORITIES, STATUSES, detail, find, itemLink, overview, type ProjectStore } from "./projects.mts";
+import { filterProjectsForAreas } from "./team-spaces.mts";
+import type { McpAuth } from "./vault-mcp.mts";
 
 /** An MCP tool definition as listed by tools/list. */
 export type ProjectTool = {
@@ -127,25 +129,175 @@ export const PROJECT_TOOL_NAMES = new Set(PROJECT_TOOLS.map((tool) => tool.name)
 const toolJson = (value: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
 const toolError = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-export function createProjectTools({ projects, botFor: defaultBotFor = null, appUrl = "", log = () => {} }: { projects: ProjectStore; botFor?: BotFor | null; appUrl?: string | (() => string); log?: (line: string) => void }) {
+export function createProjectTools({
+  projects,
+  botFor: defaultBotFor = null,
+  appUrl = "",
+  allowedAreasForBot,
+  hasIsolatedSpaces,
+  canInteract,
+  allowedBotsForBot,
+  allowedThreadIdsForBot,
+  allowedProjectIdsForBot,
+  log = () => {},
+}: {
+  projects: ProjectStore;
+  botFor?: BotFor | null;
+  appUrl?: string | (() => string);
+  /** Optional mechanical Space isolation callback: returns allowed `area` tags for a Bot, or `null` if unrestricted. */
+  allowedAreasForBot?: (botSlug: string) => Promise<Set<string> | null> | Set<string> | null;
+  /** Optional check: when any isolated Space exists, refuse legacy unscoped MCP bearer tokens. */
+  hasIsolatedSpaces?: () => Promise<boolean> | boolean;
+  /** Optional Bot-to-Bot isolation check for validating `bot` links on saved items. */
+  canInteract?: (fromSlug: string, toSlug: string) => Promise<{ allowed: boolean; reason?: string }> | { allowed: boolean; reason?: string };
+  /** Optional allowed Bot slugs for stripping foreign `bot` links on read. */
+  allowedBotsForBot?: (botSlug: string) => Promise<ReadonlySet<string> | null> | ReadonlySet<string> | null;
+  /** Optional allowed thread IDs for validating/stripping `thread` links from isolated Bots. */
+  allowedThreadIdsForBot?: (botSlug: string) => Promise<ReadonlySet<string> | null> | ReadonlySet<string> | null;
+  /** Optional allowed T3 project IDs for validating/stripping `t3project` links from isolated Bots. */
+  allowedProjectIdsForBot?: (botSlug: string) => Promise<ReadonlySet<string> | null> | ReadonlySet<string> | null;
+  log?: (line: string) => void;
+}) {
   const options = () => ({ appUrl: typeof appUrl === "function" ? appUrl() : appUrl });
-  return async function callProjectTool(name: string, args: ToolArgs = {}, context: { botFor?: BotFor | null } = {}): Promise<ToolResult> {
+  const resolveAllowedAreas = async (botSlug: string | null | undefined): Promise<Set<string> | null> => {
+    if (!allowedAreasForBot || !botSlug) return null;
+    return await allowedAreasForBot(botSlug);
+  };
+  const filterVisible = async <T extends Parameters<typeof filterProjectsForAreas>[0][number]>(
+    items: readonly T[],
+    botSlug: string | null | undefined,
+    allowed: ReadonlySet<string>,
+  ) => {
+    const [allowedBots, allowedThreads, allowedProjects] = await Promise.all([
+      botSlug && allowedBotsForBot ? allowedBotsForBot(botSlug) : null,
+      botSlug && allowedThreadIdsForBot ? allowedThreadIdsForBot(botSlug) : null,
+      botSlug && allowedProjectIdsForBot ? allowedProjectIdsForBot(botSlug) : null,
+    ]);
+    return filterProjectsForAreas(items, allowed, allowedBots, allowedThreads, allowedProjects);
+  };
+
+  return async function callProjectTool(
+    name: string,
+    args: ToolArgs = {},
+    context: { botFor?: BotFor | null; auth?: McpAuth } = {},
+  ): Promise<ToolResult> {
     const botFor = context.botFor ?? defaultBotFor;
+    const authSlug = context.auth && !context.auth.legacy ? context.auth.botSlug : null;
     try {
+      if (hasIsolatedSpaces && (await hasIsolatedSpaces()) && (!context.auth || context.auth.legacy || !authSlug)) {
+        return toolError("Space isolation requires a Bot's own MCP credentials.");
+      }
       switch (name) {
         case "projects_overview": {
           const { items, activity } = await projects.snapshot();
-          return toolJson(overview(items, activity, options()));
+          const allowed = await resolveAllowedAreas(authSlug);
+          if (!allowed) return toolJson(overview(items, activity, options()));
+          const visible = await filterVisible(items, authSlug, allowed);
+          const visibleIds = new Set(visible.map((item) => item.id));
+          const filteredActivity = activity.filter((entry) => visibleIds.has(entry.itemId));
+          return toolJson(overview(visible, filteredActivity, options()));
         }
-        case "projects_find":
-          return toolJson(find(await projects.list(), args, options()));
+        case "projects_find": {
+          const all = await projects.list();
+          const allowed = await resolveAllowedAreas(authSlug);
+          const visible = allowed ? await filterVisible(all, authSlug, allowed) : all;
+          return toolJson(find(visible, args, options()));
+        }
         case "projects_get": {
-          const found = detail(await projects.list(), String(args.id ?? ""), options());
+          const all = await projects.list();
+          const allowed = await resolveAllowedAreas(authSlug);
+          const visible = allowed ? await filterVisible(all, authSlug, allowed) : all;
+          const found = detail(visible, String(args.id ?? ""), options());
           return found ? toolJson(found) : toolError("No item with that id. Use projects_find.");
         }
         case "projects_save": {
           if (!botFor) return toolError("Saving needs a Bot's threadId.");
           const bot = await botFor(args.threadId);
+          if (authSlug && bot.slug && bot.slug !== authSlug) {
+            return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
+          }
+          const callerSlug = authSlug ?? bot.slug ?? "";
+          const allowed = await resolveAllowedAreas(callerSlug);
+          if (allowed) {
+            const all = await projects.list();
+            const visibleItems = filterProjectsForAreas(all, allowed);
+            const visibleById = new Map(visibleItems.map((item) => [item.id, item]));
+            const visibleIds = new Set(visibleById.keys());
+            const [allowedThreads, allowedProjects] = await Promise.all([
+              allowedThreadIdsForBot ? allowedThreadIdsForBot(callerSlug) : null,
+              allowedProjectIdsForBot ? allowedProjectIdsForBot(callerSlug) : null,
+            ]);
+            const rawItems = Array.isArray(args.items) ? args.items : [];
+            const refAreas = new Map<string, string>();
+            for (const entry of rawItems) {
+              if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+              const rec = entry as Record<string, unknown>;
+              const area = typeof rec.area === "string" ? rec.area.trim().toLowerCase() : "";
+              if (typeof rec.ref === "string" && rec.ref.trim() && area && allowed.has(area)) {
+                refAreas.set(`ref:${rec.ref.trim()}`, area);
+              }
+            }
+            for (const entry of rawItems) {
+              if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+              const rec = entry as Record<string, unknown>;
+              const id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : null;
+              if (id && !visibleIds.has(id)) {
+                return toolError(`Space isolation blocked modifying board item "${id}" outside your Space.`);
+              }
+              const hasAreaField = "area" in rec;
+              const area = typeof rec.area === "string" ? rec.area.trim().toLowerCase() : "";
+              if (area && !allowed.has(area)) {
+                return toolError(`Space isolation blocked saving item in area "${area}" outside your Space.`);
+              }
+              const hasParentField = "parentId" in rec;
+              const nextParentId = hasParentField
+                ? (typeof rec.parentId === "string" ? rec.parentId.trim() : "")
+                : (id ? (visibleById.get(id)?.parentId ?? "") : "");
+              if (hasParentField && nextParentId) {
+                const parentAllowed = visibleIds.has(nextParentId) || refAreas.has(nextParentId);
+                if (!parentAllowed) {
+                  return toolError(`Space isolation blocked reparenting item under "${nextParentId}" outside your Space.`);
+                }
+              }
+              if ((!id && !area) || (id && hasAreaField && !area)) {
+                const parentOk = Boolean(nextParentId && (visibleIds.has(nextParentId) || refAreas.has(nextParentId)));
+                if (!parentOk) {
+                  return toolError("Space isolation requires board items to keep an allowed area or parent within your Space.");
+                }
+              }
+              for (const linkField of ["addLinks", "links"] as const) {
+                const links = Array.isArray(rec[linkField]) ? rec[linkField] : [];
+                for (const link of links) {
+                  if (!link || typeof link !== "object") continue;
+                  const l = link as Record<string, unknown>;
+                  if (l.type === "item") {
+                    const targetId = String(l.id ?? "").trim();
+                    if (targetId && !visibleIds.has(targetId)) {
+                      return toolError(`Space isolation blocked cross-space link to board item "${targetId}".`);
+                    }
+                  } else if (l.type === "bot" && canInteract && callerSlug) {
+                    const targetSlug = String(l.slug ?? "").trim().toLowerCase();
+                    if (targetSlug) {
+                      const verdict = await canInteract(callerSlug, targetSlug);
+                      if (!verdict.allowed) {
+                        return toolError(verdict.reason ?? `Space isolation blocked cross-space link to Bot "${targetSlug}".`);
+                      }
+                    }
+                  } else if (l.type === "thread") {
+                    const targetThread = String(l.threadId ?? "").trim();
+                    if (targetThread && allowedThreads && !allowedThreads.has(targetThread)) {
+                      return toolError(`Space isolation blocked cross-space link to thread "${targetThread}".`);
+                    }
+                  } else if (l.type === "t3project") {
+                    const targetProj = String(l.projectId ?? "").trim();
+                    if (targetProj && allowedProjects && !allowedProjects.has(targetProj)) {
+                      return toolError(`Space isolation blocked cross-space link to T3 project "${targetProj}".`);
+                    }
+                  }
+                }
+              }
+            }
+          }
           const result = await projects.save(args.items, { type: "bot", name: bot.name, slug: bot.slug });
           log(`projects: ${bot.slug} saved ${result.items.length} item(s)`);
           const { appUrl: base } = options();
@@ -154,6 +306,20 @@ export function createProjectTools({ projects, botFor: defaultBotFor = null, app
         case "projects_delete": {
           if (!botFor) return toolError("Deleting needs a Bot's threadId.");
           const bot = await botFor(args.threadId);
+          if (authSlug && bot.slug && bot.slug !== authSlug) {
+            return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
+          }
+          const allowed = await resolveAllowedAreas(authSlug ?? bot.slug);
+          if (allowed) {
+            const visibleIds = new Set(filterProjectsForAreas(await projects.list(), allowed).map((item) => item.id));
+            const rawIds = Array.isArray(args.ids) ? args.ids : [];
+            for (const rawId of rawIds) {
+              const id = String(rawId ?? "").trim();
+              if (id && !visibleIds.has(id)) {
+                return toolError(`Space isolation blocked deleting board item "${id}" outside your Space.`);
+              }
+            }
+          }
           const result = await projects.remove(args.ids, { type: "bot", name: bot.name, slug: bot.slug });
           log(`projects: ${bot.slug} deleted ${result.removed.length} item(s)`);
           return toolJson({ deleted: result.removed });

@@ -4,6 +4,7 @@ import { useT } from "../../i18n";
 import { Group, Row, Select } from "../SettingsParts";
 import { IconButton, Pill, Switch } from "../ui";
 import { SettingsSave } from "./SettingsContext";
+import { TeamSpacesSection } from "./TeamSpacesSection";
 import type { Settings } from "../../lib/types";
 
 export function PermissionsPane({ s }: { s: Settings }) {
@@ -26,6 +27,7 @@ export function PermissionsPane({ s }: { s: Settings }) {
       {!autoReview && <p className="permissions-rules-note mb-4 pl-3.5 text-[13px] text-attention">{t("settings.permissions.rulesInactive")}</p>}
       <RuleList title={t("settings.permissions.alwaysAskTitle")} desc={t("settings.permissions.alwaysAskDesc")} rules={rules.alwaysAsk} onChange={(r) => save({ rules: { ...rules, alwaysAsk: r } })} />
       <RuleList title={t("settings.permissions.allowWithoutAskingTitle")} desc={t("settings.permissions.allowWithoutAskingDesc")} rules={rules.allowWithoutAsking} onChange={(r) => save({ rules: { ...rules, allowWithoutAsking: r } })} />
+      <TeamSpacesSection />
       <p className="permissions-boundary">{t("settings.permissions.boundary")}</p>
     </>
   );

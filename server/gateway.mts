@@ -107,9 +107,17 @@ import { createT3Adapter } from "./t3-adapter.mts";
 import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
-import { canSend } from "./team-auth.mts";
+import { canSend, type TeamUser } from "./team-auth.mts";
 import { createTeamPresence, createTeamRoutes } from "./team-presence.mts";
-import { evaluateGatewayApiAccess, isT3HttpAllowed } from "./team-ws-guard.mts";
+import {
+  allowedBotSlugsForUser,
+  canBotsInteract,
+  canUserAccessRoom,
+  createTeamSpaceRoutes,
+  createTeamSpacesStore,
+  sharedMemoryFileForBot,
+} from "./team-spaces.mts";
+import { evaluateGatewayApiAccess, isT3HttpAllowed, type TeamWsSpaceScope } from "./team-ws-guard.mts";
 import { findT3, readT3CliVersion } from "./t3-setup.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
@@ -389,11 +397,17 @@ const routineHandoffs = createRoutineHandoffStore({
   dir: path.join(openTasksDir, "routine-handoffs"), log: (line) => console.log(line), onChange: () => events.emit("routine-handoffs"),
 });
 
+const teamSpaces = createTeamSpacesStore({ file: path.join(appDir, "team-spaces.json") });
+const getSpaces = () => teamSpaces.list();
+const spacesDir = path.join(appDir, "spaces");
+const defaultSharedMemoryFile = path.join(appDir, "shared-memory.md");
+
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
   vaultKeyFile: cfg.vaultKeyFile, openTasksDir, forgetRoutineHandoffs: routineHandoffs.forgetBot, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
+  resolveSharedMemoryFile: async (botSlug) => sharedMemoryFileForBot(await getSpaces(), botSlug, defaultSharedMemoryFile, spacesDir),
   shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
   getSettings: settingsStore.getSettings, settingsOrDefaults: settingsStore.settingsOrDefaults,
@@ -474,6 +488,39 @@ const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
 const resolveRequestUser = async (req: http.IncomingMessage) =>
   auth.resolveUser(req, (await settingsStore.settingsOrDefaults()).userName);
+const resolveWsSpaceScope = async (caller: TeamUser): Promise<TeamWsSpaceScope | null> => {
+  if (!auth.teamMode || caller.role === "admin") return null;
+  const spaces = await getSpaces();
+  if (spaces.length === 0) return null;
+  const allowedBots = allowedBotSlugsForUser(spaces, caller, true);
+  if (allowedBots === null) return null;
+  const [bots, allRooms] = await Promise.all([botWorkspace.listBots(), rooms.list()]);
+  const threadIds = new Set<string>();
+  const projectIds = new Set<string>();
+  for (const bot of bots) {
+    if (!allowedBots.has(bot.slug.toLowerCase())) continue;
+    if (bot.mainThreadId) threadIds.add(bot.mainThreadId);
+    if (bot.projectId) projectIds.add(bot.projectId);
+  }
+  for (const room of allRooms) {
+    if (!canUserAccessRoom(spaces, caller, true, room)) continue;
+    for (const member of room.members) {
+      if (member.threadId) threadIds.add(member.threadId);
+    }
+    for (const former of room.formerMembers) {
+      if (former.threadId && allowedBots.has(former.slug.toLowerCase())) threadIds.add(former.threadId);
+    }
+  }
+  return { active: true, threadIds, projectIds };
+};
+
+const resolveAllowedThreadIds = async (req: http.IncomingMessage): Promise<ReadonlySet<string> | null> => {
+  if (!auth.teamMode) return null;
+  const caller = await resolveRequestUser(req);
+  if (!caller) return new Set();
+  const scope = await resolveWsSpaceScope(caller);
+  return scope?.active ? scope.threadIds : null;
+};
 
 const actions = createReviewedActions({
   db, pool: environmentPool, listBots: botWorkspace.listBots,
@@ -481,7 +528,7 @@ const actions = createReviewedActions({
 });
 const reviewRoutes = createReviewRoutes({
   actions, send, readBody, requireJson,
-  teamMode: auth.teamMode, resolveUser: resolveRequestUser, recordAudit,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser, resolveAllowedThreadIds, recordAudit,
 });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
@@ -490,7 +537,11 @@ const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices
   routineRecords: () => routinePrefs.all(),
   knownSecret: (text) => secretMasker.maskText(text) !== text,
   appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools,
+  draftTools: reviewTools(actions, {
+    canInteract: async (fromSlug, toSlug) => canBotsInteract(await getSpaces(), fromSlug, toSlug),
+  }),
+  getSpaces, recordAudit,
 });
 
 const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
@@ -510,7 +561,7 @@ const authRoutes = createAuthRoutes({
   authed: auth.authed, canLogin: auth.canLogin, onTailnet: auth.isOnTailnet,
   hasAccess: auth.hasAccess, readBody, send, isHttps,
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
-  teamMode: auth.teamMode, resolveUser: resolveRequestUser,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser, getSpaces,
 });
 const webhookRoutes = createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
@@ -711,13 +762,14 @@ const usageDashboardRoutes = createUsageDashboardRoutes({
 });
 const projectRoutes = createProjectRoutes({
   projects, send, readBody, requireJson, enabled: settingsStore.projectsOn, log: (line) => console.log(line), checkOrigin,
+  teamMode: auth.teamMode, resolveUser: resolveRequestUser, getSpaces, resolveUserLinkScope: resolveWsSpaceScope,
 });
 const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
   freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
   sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText,
-  teamMode: auth.teamMode, teamConfig: auth.teamConfig, resolveUser: resolveRequestUser,
+  teamMode: auth.teamMode, teamConfig: auth.teamConfig, resolveUser: resolveRequestUser, getSpaces,
   send, readBody, requireJson, checkOrigin,
 });
 const teamPresence = createTeamPresence();
@@ -726,10 +778,24 @@ const teamRoutes = createTeamRoutes({
   teamConfig: auth.teamConfig,
   presence: teamPresence,
   resolveUser: resolveRequestUser,
+  getSpaces,
   send,
   readBody,
   requireJson,
   onPresenceChange: () => events.emit("presence"),
+});
+const teamSpaceRoutes = createTeamSpaceRoutes({
+  store: teamSpaces,
+  teamMode: auth.teamMode,
+  resolveUser: resolveRequestUser,
+  recordAudit,
+  onSpacesChange: () => {
+    events.emit("bots", { action: "spaces" });
+    void botWorkspace.refreshAllAgentsMd().catch((err) => console.error("refreshing AGENTS.md after Space change failed", err));
+  },
+  send,
+  readBody,
+  requireJson,
 });
 const vaultRoutes = createVaultRoutes({
   vault, send, readBody, requireJson,
@@ -802,7 +868,11 @@ const memoryGuardRoutes = createMemoryGuardRoutes({
   commitProposal: async (proposal) => {
     const bot = await botWorkspace.getBot(proposal.botSlug);
     if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
-    await commitProposalToMemory({ proposal, botDir: bot.dataDir, sharedFile: path.join(appDir, "shared-memory.md") });
+    const sharedFile = sharedMemoryFileForBot(await getSpaces(), bot.slug, defaultSharedMemoryFile, spacesDir);
+    if (proposal.scope === "shared" && !sharedFile) {
+      throw Object.assign(new Error("Shared memory is disabled for this Bot's Space."), { status: 403 });
+    }
+    await commitProposalToMemory({ proposal, botDir: bot.dataDir, sharedFile: sharedFile ?? defaultSharedMemoryFile });
     nodeSync.scheduleSync();
   },
   send, readBody, requireJson, authed: auth.authed, checkOrigin,
@@ -864,6 +934,9 @@ const botRoutes = createBotRoutes({
   getTimeZone: async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone,
   managedSkillPaths: async (bot) => (await inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted: await adoptedEntry(bot.slug), appDir, sharedSlugs: sanitizeSharedSkills(bot.sharedSkills) }).catch(() => null))?.managedPaths ?? [],
   projectBotSkills,
+  teamMode: auth.teamMode,
+  resolveUser: resolveRequestUser,
+  getSpaces,
 });
 
 let settling = false;
@@ -886,7 +959,7 @@ const settingsRoutes = createSettingsRoutes({
     events.emit("feedback", { action: "mode", mode });
   },
   onAgentsMdChanged: botWorkspace.refreshAllAgentsMd,
-  isHttps, resolveUser: resolveRequestUser, send, readBody, requireJson,
+  isHttps, resolveUser: resolveRequestUser, resolveAllowedThreadIds, send, readBody, requireJson,
 });
 
 // ---------- local T3 lifecycle & push notifier ----------
@@ -936,7 +1009,7 @@ const setupRoutes = createSetupRoutes({
 
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
-  teamRoutes.handle, machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
+  teamSpaceRoutes.handle, teamRoutes.handle, machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
   reviewRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
@@ -986,7 +1059,37 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/") || p.startsWith("/t3/")) {
       if (!(await auth.authed(req))) return send(res, 401, { error: "login required" });
     }
-    if (p === "/api/events" && req.method === "GET") { events.handle(req, res); return; }
+    if (p === "/api/events" && req.method === "GET") {
+      if (auth.teamMode) {
+        const caller = await resolveRequestUser(req);
+        if (!caller) return send(res, 403, { error: "Unable to verify team caller." }, { "cache-control": "no-store" });
+        if (caller.role !== "admin") {
+          events.handle(req, res, async (eventName, data) => {
+            const spaces = await getSpaces().catch(() => null);
+            if (!spaces) return false;
+            if (spaces.length === 0) return true;
+            const allowedBots = allowedBotSlugsForUser(spaces, caller, true);
+            const scope = await resolveWsSpaceScope(caller).catch(() => null);
+            if (!allowedBots || !scope) return false;
+            const rec = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+            if (eventName === "drafts" || eventName === "failover") {
+              const tid = typeof rec?.threadId === "string" ? rec.threadId : "";
+              return Boolean(tid && scope.threadIds.has(tid));
+            }
+            if (eventName === "bots") {
+              const slug = typeof rec?.slug === "string" ? rec.slug.toLowerCase() : "";
+              if (slug) return allowedBots.has(slug);
+              return rec?.action === "spaces";
+            }
+            // Fail-closed event allowlist: only payload-free refresh signals pass beyond the filtered events above.
+            return eventName === "rooms" || eventName === "presence";
+          });
+          return;
+        }
+      }
+      events.handle(req, res);
+      return;
+    }
     if (p.startsWith("/t3/")) {
       const route = environmentPath(p);
       if (auth.teamMode) {
@@ -994,6 +1097,29 @@ const server = http.createServer(async (req, res) => {
         if (!caller || !isT3HttpAllowed(req.method, route.path, caller, true)) {
           recordAudit({ action: "t3.http", target: route.path, status: "denied", details: { method: req.method, userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown" } });
           return send(res, 403, { error: caller?.role === "viewer" ? "Read-only viewers cannot access this T3 resource." : "Admin approval is required for this T3 action." }, { "cache-control": "no-store" });
+        }
+        if (caller.role !== "admin") {
+          const scope = await resolveWsSpaceScope(caller);
+          if (scope?.active) {
+            const cleanRoute = route.path.split(/[?#]/, 1)[0] ?? "";
+            const isSafeGlobalT3 =
+              cleanRoute === "/.well-known/t3/environment" ||
+              cleanRoute === "/api/voice/status" ||
+              cleanRoute === "/api/voice/transcribe";
+            const historyMatch = /^\/api\/orchestration\/threads\/([^/]+)\/history$/.exec(cleanRoute);
+            let historyAllowed = false;
+            if (historyMatch) {
+              try {
+                historyAllowed = scope.threadIds.has(decodeURIComponent(historyMatch[1]!));
+              } catch {
+                historyAllowed = false;
+              }
+            }
+            if (!isSafeGlobalT3 && !historyAllowed) {
+              recordAudit({ action: "t3.http.space", target: cleanRoute, status: "denied", details: { method: req.method, userId: caller.id, role: caller.role } });
+              return send(res, 403, { error: "You do not have access to this T3 resource's Space." }, { "cache-control": "no-store" });
+            }
+          }
         }
       }
       return await proxyT3(req, res, route.path + url.search, await resolveEnvironment(route.environmentId));
@@ -1006,6 +1132,64 @@ const server = http.createServer(async (req, res) => {
       if (denial) {
         recordAudit({ action: denial.action, target: p, status: "denied", details: { method: req.method, userId: caller?.id ?? "unknown", role: caller?.role ?? "unknown", reason: denial.reason } });
         return send(res, 403, { error: denial.reason }, { "cache-control": "no-store" });
+      }
+      // Centralized Space isolation gate for non-admins when Spaces are active.
+      if (caller && caller.role !== "admin") {
+        let decodedPath: string;
+        try {
+          decodedPath = decodeURIComponent(p);
+        } catch {
+          return send(res, 400, { error: "Invalid request path." }, { "cache-control": "no-store" });
+        }
+        const spaces = await getSpaces();
+        const allowedBots = allowedBotSlugsForUser(spaces, caller, true);
+        if (allowedBots !== null) {
+          const botPathMatch = /^\/api\/bots\/([^/]+)(?:\/|$)/.exec(decodedPath);
+          if (botPathMatch) {
+            const slug = botPathMatch[1]!.toLowerCase();
+            if (slug !== "adopt" && slug !== "import" && !allowedBots.has(slug)) {
+              recordAudit({ action: "api.space.bot", target: decodedPath, status: "denied", details: { method: req.method, userId: caller.id, role: caller.role } });
+              return send(res, 403, { error: "You do not have access to this Bot's Space." }, { "cache-control": "no-store" });
+            }
+          }
+          // Fail-closed Space GET/HEAD allowlist: only Space-scoped or safe UI metadata endpoints pass.
+          if (req.method === "GET" || req.method === "HEAD") {
+            const isSpaceSafeRead =
+              decodedPath === "/api/health" ||
+              decodedPath === "/api/session" ||
+              decodedPath === "/api/me" ||
+              decodedPath === "/api/config" ||
+              decodedPath === "/api/settings" ||
+              decodedPath === "/api/themes" ||
+              decodedPath === "/api/docs" ||
+              decodedPath.startsWith("/api/docs/") ||
+              decodedPath === "/api/site-icon" ||
+              decodedPath === "/api/catalog" ||
+              decodedPath.startsWith("/api/catalog/") ||
+              decodedPath === "/api/team/spaces" ||
+              decodedPath === "/api/team/roster" ||
+              decodedPath === "/api/team/presence" ||
+              decodedPath === "/api/bots" ||
+              Boolean(botPathMatch) ||
+              decodedPath === "/api/bot-map" ||
+              decodedPath === "/api/memory" ||
+              decodedPath === "/api/instructions" ||
+              decodedPath === "/api/rooms" ||
+              decodedPath.startsWith("/api/rooms/") ||
+              decodedPath === "/api/projects" ||
+              decodedPath === "/api/projects/events" ||
+              decodedPath === "/api/reviewed-actions" ||
+              decodedPath === "/api/reviewed-actions/pending" ||
+              decodedPath === "/api/thread-meta" ||
+              decodedPath.startsWith("/api/push/") ||
+              decodedPath === "/api/voice/status" ||
+              decodedPath === "/api/read-aloud/status";
+            if (!isSpaceSafeRead) {
+              recordAudit({ action: "api.space.global", target: decodedPath, status: "denied", details: { method: req.method, userId: caller.id, role: caller.role } });
+              return send(res, 403, { error: "Global cross-Space views are restricted to admins when Team Spaces are active." }, { "cache-control": "no-store" });
+            }
+          }
+        }
       }
     }
     for (const handle of authenticatedHandlers) {
@@ -1059,6 +1243,7 @@ server.on("upgrade", async (req, socket, head) => {
         .catch(() => null) as { thread?: { runtimeMode?: unknown } | null } | null;
       return typeof projection?.thread?.runtimeMode === "string" ? projection.thread.runtimeMode : null;
     },
+    resolveSpaceScope: resolveWsSpaceScope,
     onDenied: ({ user, denied }) => {
       recordAudit({
         action: "t3.ws",
