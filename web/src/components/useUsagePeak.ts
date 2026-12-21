@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { watchProviderData } from "../lib/providerData";
-import { parseProviderUsage, lowestRemaining, type LowestRemainingMatch, type ParsedProviderLimit } from "../lib/usageApi";
+import { lowestRemaining, parseProviderUsageLimits, type LowestRemainingMatch, type ParsedProviderLimit } from "../../../shared/usage.mts";
+import { providerRecords, watchProviderData } from "../lib/providerData";
 
 /** The lowest remaining quota across providers, re-evaluated as resets pass so stale transitions live. */
 export function useUsageLowestRemaining(): LowestRemainingMatch | null {
@@ -10,7 +10,7 @@ export function useUsageLowestRemaining(): LowestRemainingMatch | null {
   useEffect(() => watchProviderData(
     (value) => {
       try {
-        setProviders(parseProviderUsage(value));
+        setProviders(parseProviderUsageLimits({ providers: providerRecords(value) }));
         setNowTick(Date.now());
       } catch {
         setProviders([]);

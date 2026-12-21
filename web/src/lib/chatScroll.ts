@@ -230,6 +230,16 @@ export function bottomAnchoredTop(before: { top: number; scrollHeight: number; c
 // View state belongs to the conversation, including when Chat is unmounted.
 // Keep DOM nodes out of this cache so leaving a conversation releases its tree.
 const views = new Map<string, View>();
+/** How many trailing entries `useChatScroll` will mount on the initial paint of `threadKey` given `entryCount`. */
+export function initialVisibleCount(threadKey: string, entryCount: number): number {
+  const view = views.get(threadKey);
+  if (!view) return HISTORY_BATCH;
+  let count = view.followLatest ? HISTORY_BATCH : view.visibleCount;
+  if (view.entryCount > count && entryCount > view.entryCount) {
+    count += entryCount - view.entryCount;
+  }
+  return count;
+}
 function viewFor(threadKey: string) {
   let view = views.get(threadKey);
   if (!view) {

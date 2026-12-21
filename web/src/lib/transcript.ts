@@ -1,14 +1,15 @@
 import { automatedMessage, type AutomatedMessage } from "./automatedMessage";
 import { REASONING_SELECT_DESCRIPTOR_IDS } from "./modelTraits";
 import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem } from "./types";
-import { botDelivery, shortToolName } from "./botMessages";
+import { botDelivery, selfSent, sendsToSelf, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
 import { signInNotice, type McpSignInNotice } from "./mcp";
 import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 import { stableEntries } from "./sameEntry";
-import { toToolCallSummary, type ToolCallSummary } from "./toolCalls";
+import type { ToolCallSummary } from "./toolCalls";
+import { canonicalHostPath, hostPathKey } from "./workspaceLinks";
 import type { WorkflowView } from "./t3Extensions";
 import type { MessageKey } from "../../../shared/i18n/types.mts";
 
@@ -21,7 +22,8 @@ export type { ToolCallSummary };
 export type Entry =
   | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: ReplyQuote | null; runId: string | null; messageId?: string }
-  | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null }
+  /** `self`: the thread sent this to itself with `t3_thread_send` (#555): `title` is "this chat" (or "the parent chat" in a fork), never another Bot or thread. */
+  | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null; self?: true }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
   | { kind: "voice-call"; id: string; seconds: number; at: string }
   | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
@@ -47,7 +49,8 @@ export type Entry =
   | { kind: "unknown"; id: string; at?: string; item: TurnItem }
   | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage }
-  | { kind: "tool-group"; id: string; at?: string; runId: string | null; calls: ToolCallSummary[] };
+  | { kind: "tool-group"; id: string; at?: string; runId: string | null; calls: ToolCallSummary[] }
+  | { kind: "tool-group-pending"; id: string; at?: string; runId: string | null; count: number };
 
 export type TimelineIcon = "thread" | "fork" | "handoff" | "compaction" | "notice";
 
@@ -71,9 +74,23 @@ type Ctx = {
   /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
   threadId?: string;
   environmentId?: string;
-  /** Whether to include grouped tool/command call rows in the built timeline (defaults to true for direct callers). */
-  includeToolCalls?: boolean;
+  /** This gateway's own T3 environment id: a send that names it from a local thread stays on this machine. */
+  localEnvironmentId?: string | null;
+  /**
+   * Turns a tool/command item into its grouped row. Without it the timeline leaves tool calls out:
+   * the parser ships in the tool activity chunk (`loadToolActivity`), not in the core bundle.
+   */
+  toolCallSummary?: (item: TurnItem, workspaceRoot: string) => ToolCallSummary | null;
+  /**
+   * When true and `toolCallSummary` is still loading, emit exact-slot `tool-group-pending` entries
+   * grouped identically to `tool-group` so slow downloads hydrate in place without shifting layout.
+   * When a Set of group IDs is passed (after a slow download fails), retain only those already-painted
+   * placeholder slots and defer any new tool groups until the chunk loads.
+   */
+  pendingToolGroups?: boolean | ReadonlySet<string>;
 };
+
+const isTerminalToolStatus = (status: unknown) => status === "completed" || status === "failed" || status === "error";
 
 const SENDER_PREFIX = /^From ([^:\n]{1,60}):\s*/;
 
@@ -167,6 +184,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     const id = questionAnswerMessageId(item);
     return id ? [id] : [];
   }));
+  const claimedRequests = new Set(items.flatMap((item) =>
+    typeof item.requestId === "string" && item.requestId && ctx.requests[item.requestId] ? [item.requestId] : [],
+  ));
   const out: Entry[] = [];
   // Runs that showed a page inline, even when a later render of the same file replaced its card.
   const pageRuns = new Set<string>();
@@ -175,11 +195,13 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   const fillsSeen = new Set<string>();
   const unknownSeen = new Set<string>();
   let peerIds = new Set<string>();
+  // The machine the shown thread runs on, by its canonical id when known.
+  const senderEnvironmentId = ctx.environmentId ?? ctx.localEnvironmentId ?? null;
 
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
     // Adjacent peer rows merge even when tool calls sit between them in the projection.
     let prevIndex = out.length - 1;
-    while (prevIndex >= 0 && out[prevIndex].kind === "tool-group") prevIndex--;
+    while (prevIndex >= 0 && (out[prevIndex].kind === "tool-group" || out[prevIndex].kind === "tool-group-pending")) prevIndex--;
     const prev = prevIndex >= 0 ? out[prevIndex] : undefined;
     if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
       peerIds.add(messageId);
@@ -193,8 +215,28 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   }
 
   function addToolCall(item: TurnItem) {
-    if (ctx.includeToolCalls === false) return;
-    const summary = toToolCallSummary(item, ctx.bot.workspaceRoot);
+    if (!ctx.toolCallSummary) {
+      if (!isTerminalToolStatus(item.status) || !ctx.pendingToolGroups) return;
+      const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? undefined;
+      const prev = out[out.length - 1];
+      const sameRun = !item.runId || !prev || prev.kind !== "tool-group-pending" || !prev.runId || prev.runId === item.runId;
+      const sameDay = !at || !prev || prev.kind !== "tool-group-pending" || !startsDay(at, prev.at);
+      if (prev?.kind === "tool-group-pending" && sameRun && sameDay) {
+        prev.count += 1;
+      } else {
+        const id = `tool-group-${item.id}`;
+        if (ctx.pendingToolGroups !== true && !ctx.pendingToolGroups.has(id)) return;
+        out.push({
+          kind: "tool-group-pending",
+          id,
+          ...(at ? { at } : {}),
+          runId: item.runId ?? null,
+          count: 1,
+        });
+      }
+      return;
+    }
+    const summary = ctx.toolCallSummary(item, ctx.bot.workspaceRoot);
     if (!summary) return;
     const prev = out[out.length - 1];
     const sameRun = !item.runId || !prev || prev.kind !== "tool-group" || !prev.runId || prev.runId === item.runId;
@@ -234,6 +276,16 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           out.push({ kind: "automated", id: i.id, at, fromBot: [...ctx.botsByThread.values()].find((bot) => bot.name === automated.from) ?? null, message: automated });
           break;
         }
+        if (selfSent(i)) {
+          // The chat sent this to itself (#555): say so, instead of naming this Bot or "Another thread" as its sender.
+          const raw = i.text ?? "";
+          const lead = SENDER_PREFIX.exec(raw);
+          const body = lead ? raw.slice(lead[0].length) : raw;
+          // A fork shows its parent's history: there the parent chat messaged itself, not this one.
+          const title = ctx.threadId && i.threadId !== ctx.threadId ? "the parent chat" : "this chat";
+          out.push({ kind: "thread-report", id: i.id, at, title, summary: reportSummary(body), text: raw, sender: null, self: true });
+          break;
+        }
         const peer = i.senderThreadId ? ctx.botsByThread.get(i.senderThreadId) ?? null : null;
         const linked = linkedSender(i);
         const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
@@ -271,10 +323,10 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         break;
       }
       case "approval_request":
-        out.push({ kind: "approval", id: i.id, item: withCommandText(i, commandInputs), request: findRequest(ctx.requests, i.requestId) });
+        out.push({ kind: "approval", id: i.id, item: withCommandText(i, commandInputs), request: findRequest(ctx.requests, i.requestId, { item: i, claimed: claimedRequests }) });
         break;
       case "user_input_request":
-        out.push({ kind: "question", id: i.id, item: i, request: findRequest(ctx.requests, i.requestId) });
+        out.push({ kind: "question", id: i.id, item: i, request: findRequest(ctx.requests, i.requestId, { item: i, claimed: claimedRequests }) });
         break;
       case "secret_request":
         out.push({ kind: "secret", id: i.id, item: i });
@@ -445,7 +497,13 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           break;
         }
         if (name === "t3_thread_send") {
-          const delivery = botDelivery(i);
+          // A send to this same chat is a plain tool call: the message it posts shows here on its own.
+          if (sendsToSelf(input, i.threadId, senderEnvironmentId)) {
+            addToolCall(i);
+            break;
+          }
+          // Only a send on this machine can name a Bot here: `botsByThread` holds this machine's Bots.
+          const delivery = botDelivery(i, senderEnvironmentId);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
           if (target) {
             addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
@@ -456,8 +514,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         if (name.endsWith("html_render") && i.status === "completed" && pageOf(i)) {
           const page = pageOf(i)!;
           if (i.runId) pageRuns.add(i.runId);
-          const path = typeof input?.path === "string" && input.path.startsWith("/") ? input.path : undefined;
-          const previous = path ? out.findIndex((entry) => entry.kind === "page" && entry.artifactPath === path) : -1;
+          // One spelling per file, so a re-render replaces its card; Windows paths match case-insensitively.
+          const path = (typeof input?.path === "string" && canonicalHostPath(input.path)) || undefined;
+          const previous = path ? out.findIndex((entry) => entry.kind === "page" && entry.artifactPath !== undefined && hostPathKey(entry.artifactPath) === hostPathKey(path)) : -1;
           const card: Extract<Entry, { kind: "page" }> = { kind: "page", id: previous >= 0 ? out[previous].id : i.id, attachmentId: page.attachmentId, artifactPath: path, title: page.title ?? "", heights: page.heights ?? [], height: page.height ?? 480 };
           if (previous >= 0) out[previous] = card; else out.push(card);
           break;
@@ -679,12 +738,14 @@ export type ActivityInput = {
   offline?: boolean;
   /** Show tool titles in details, as the transcript does with tool activity on. */
   toolDetails?: boolean;
+  /** The machine the thread runs on, by its canonical id when known: a send naming it is to this machine. */
+  environmentId?: string | null;
 };
 
 const isLive = (status: unknown) => LIVE_STATUSES.has(String(status));
 
 /** The label one turn item earns in the activity line, or null for items that are not work. */
-function stepKey(item: TurnItem): MessageKey | null {
+function stepKey(item: TurnItem, environmentId?: string | null): MessageKey | null {
   switch (item.type) {
     case "reasoning":
       return "chat.activity.thinking";
@@ -706,6 +767,12 @@ function stepKey(item: TurnItem): MessageKey | null {
       const fullName = toolName(item);
       if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
+      // Messaging its own chat isn't checking with another Bot (#555).
+      // T3 may compact a large input to a summary without its target: then it can't be named another Bot either.
+      if (n === "t3_thread_send") {
+        const input = parseInput(item);
+        if (typeof input?.threadId !== "string" || !input.threadId || sendsToSelf(input, item.threadId, environmentId)) return "chat.activity.tool";
+      }
       return TOOL_KEYS.find(([re]) => re.test(n))?.[1] ?? "chat.activity.tool";
     }
     default:
@@ -794,7 +861,7 @@ function liveHelpers(items: readonly TurnItem[]): ActivityHelper[] {
  * waiting on the user and no helper at work. `background` from the runtime is added by
  * `withBackground`, so the transcript alone never claims background work.
  */
-export function describeActivity({ items, run, pendingRequest = false, stale = false, offline = false, toolDetails = false }: ActivityInput): ChatActivity | null {
+export function describeActivity({ items, run, pendingRequest = false, stale = false, offline = false, toolDetails = false, environmentId = null }: ActivityInput): ChatActivity | null {
   const startedAt = run ? run.startedAt ?? run.requestedAt ?? null : null;
   const base = { steps: [] as ActivityStep[], helpers: [] as ActivityHelper[], background: false, startedAt };
   // A saved copy or a lost connection says nothing about now: name that instead of claiming progress.
@@ -810,7 +877,7 @@ export function describeActivity({ items, run, pendingRequest = false, stale = f
   let live: { item: TurnItem; key: MessageKey } | undefined, newest: { item: TurnItem; key: MessageKey } | undefined;
   for (const item of items) {
     if (item.runId !== run.id) continue;
-    const key = stepKey(item);
+    const key = stepKey(item, environmentId);
     if (!key) continue;
     const entry = { item, key };
     own.push(entry);

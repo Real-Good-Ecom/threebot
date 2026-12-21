@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearBotMcpViaT3, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
+import { clearBotMcpViaT3, probeT3McpSupport, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
 
 /** A T3 whose settings live in memory; secrets come back redacted, as T3 answers them. */
 function fakeT3(initial: any, { failUpdate = false } = {}) {
@@ -111,12 +111,22 @@ test("rejects invalid input before calling T3", async () => {
   assert.equal(t3.calls.length, 0);
 });
 
-test("clearBotMcpViaT3 removes only the Bot's servers", async () => {
+test("clearBotMcpViaT3 removes only the Bot's servers (and respects an explicit server subset or matchBotUrl)", async () => {
   const t3 = fakeT3({ mcpServers: {}, projectSettingsOverrides: { p1: { mcpServers: { bot: t3HttpEntry({ url: "http://x", headers: { Authorization: "Bearer t" } }), executor: { enabled: true }, mine: { enabled: true } } } } });
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: ["bot"], matchBotUrl: "http://other" }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["bot", "executor", "mine"], "non-matching matchBotUrl preserves user-owned bot server even when bot was previously registered");
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: [], matchBotUrl: "http://x" }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["executor", "mine"], "matching matchBotUrl removes Threebot's bot server even when marker was cleared");
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
   assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers), ["mine"]);
   // Nothing left to remove: no second write.
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
-  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 1);
+  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 2);
   assert.equal(await clearBotMcpViaT3({ pool: fakeT3({}).pool, environmentId: null, projectId: "p1" }), false);
+});
+
+test("probeT3McpSupport distinguishes modern T3, older T3, and unreachable T3", async () => {
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ mcpServers: {} }).pool, environmentId: "local" }), true);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ defaultModel: null }).pool, environmentId: "local" }), false);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3("throw").pool, environmentId: "local" }), null);
 });

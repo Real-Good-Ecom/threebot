@@ -373,7 +373,7 @@ async function profilesCommand(args: string[], flags: Flags) {
     const t3Url = settings().T3_URL || "http://127.0.0.1:3773";
     const connections = await profileConnections({
       home,
-      profiles: readProfiles(home, port),
+      primaryPort: port,
       current: "personal",
       t3Url,
       token: primaryToken() ?? "",

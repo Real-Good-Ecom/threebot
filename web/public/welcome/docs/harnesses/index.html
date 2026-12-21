@@ -111,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -232,6 +234,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -264,7 +267,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/harnesses.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -279,11 +282,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     </aside>
 
     <div class="guide-body">
-<p>Each harness runs with the provider sign-in you already have, so Bots use your existing plans (<a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions</a>).</p>
+<p>Each harness runs with the provider sign-in you already have, so Bots use your existing plans (<a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions</a>). To give different Bots different harnesses and fall back across them, see <a href="/docs/multi-provider-fallback/">Route Bots across Claude, Codex, Gemini and local models</a>.</p>
 <p>This page documents the difference and the supported setup. It does not require a T3 change: T3 already loads its Antigravity profile&#39;s MCP config, and the bridge is a Threebot script.</p>
 <h2 id="matrix">Matrix</h2>
 <p>When T3 Code supports project-scoped MCP settings (<code>projectSettingsOverrides[projectId].mcpServers</code>, managed via <code>server/bot-mcp-t3.mts</code>), Threebot registers <code>bot</code> and <code>executor</code> directly in T3 Code&#39;s settings — keeping <code>Authorization</code> headers in T3&#39;s secret store and avoiding dotfile clutter across local and linked machines. On older T3 Code versions, Threebot falls back to project dotfiles automatically.</p>
-<div class="table-wrap"><table><thead><tr><th>Harness</th><th>How it loads Threebot tools</th><th>Setup</th></tr></thead><tbody><tr><td>Codex</td><td>T3 project MCP settings (fallback: <code>.codex/config.toml</code>)</td><td>Automatic, managed by the gateway</td></tr><tr><td>Claude Code</td><td>T3 project MCP settings (fallback: <code>.mcp.json</code> + <code>.claude/settings.json</code>)</td><td>Automatic, managed by the gateway</td></tr><tr><td>Grok Build / OpenCode / ACP</td><td>T3 project MCP settings</td><td>Automatic, managed by the gateway</td></tr><tr><td>Pi</td><td><code>.pi/mcp.json</code> (project), after project trust</td><td>Automatic, written by the gateway</td></tr><tr><td>Antigravity</td><td>T3&#39;s Antigravity profile <code>mcp_config.json</code> (host), through the stdio bridge</td><td>Automatic, written by the gateway</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Harness</th><th>How it loads Threebot tools</th><th>Setup</th></tr></thead><tbody><tr><td>Codex</td><td>T3 project MCP settings (fallback: <code>.codex/config.toml</code>)</td><td>Automatic, managed by the gateway</td></tr><tr><td>Claude Code</td><td>T3 project MCP settings (fallback: <code>.mcp.json</code> + <code>.claude/settings.json</code>)</td><td>Automatic, managed by the gateway</td></tr><tr><td>Grok Build / OpenCode / ACP</td><td>T3 project MCP settings</td><td>Automatic, managed by the gateway</td></tr><tr><td>Pi</td><td><code>.pi/mcp.json</code> (project), after project trust</td><td>Automatic, written by the gateway</td></tr><tr><td>Antigravity</td><td>T3 project MCP settings (fallback on older T3: T3&#39;s Antigravity profile <code>mcp_config.json</code> via the stdio bridge)</td><td>Automatic, managed by the gateway</td></tr></tbody></table></div>
 <p>All harnesses receive the <code>bot</code> server — Vault (<code>vault_*</code>), Memory (<code>memory_search</code>), Routine Progress (<code>routine_progress_*</code>), Local Docs (<code>threebot_docs</code>), Reviewed Drafts (<code>threebot_propose_message</code>), and Projects (<code>projects_*</code> when enabled) — plus <code>executor</code> when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in <code>AGENTS.md</code> works in every harness.</p>
 <p>Global provider files (<code>~/.claude/CLAUDE.md</code>, <code>~/.codex/AGENTS.md</code>, <code>~/.codex/config.toml</code>) are not mutated by default; see <a href="/docs/sandbox/">SANDBOX.md</a> for workspace-scoped defaults and <code>THREEBOT_ALLOW_GLOBAL_CONFIG=1</code>.</p>
 <h2 id="skills-what-threebot-controls-and-what-it-does-not">Skills: what Threebot controls, and what it does not</h2>
@@ -313,8 +316,9 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>Pi reads project MCP files only after the project is trusted. A Bot folder under a trusted parent (as in the default <code>~/.threebot/bots</code> layout) is enough. If <code>/mcp</code> shows the <code>bot</code> server as disabled or the project as untrusted, trust the Bot folder in Pi or its parent, then start a new thread.</p>
 <p>Tools appear as <code>mcp__bot__*</code> (Pi may abbreviate them to <code>mcp_bot_*</code> in the transcript). The gateway still checks the per-Bot bearer.</p>
 <h2 id="antigravity">Antigravity</h2>
-<p>Antigravity&#39;s ACP <code>session/new</code> only receives T3&#39;s <code>t3-code</code> server, and Antigravity has no per-project MCP file. It loads only <code>$GEMINI_HOME/config/mcp_config.json</code>, and T3 sets <code>GEMINI_HOME</code> to a private profile per Antigravity instance: <code>~/.t3/userdata/providers/antigravity/&lt;instance&gt;/</code> (set <code>T3_STATE_DIR</code> if T3&#39;s state lives elsewhere). Newer T3 links that profile&#39;s <code>mcp_config.json</code> to <code>~/.gemini/config/mcp_config.json</code>.</p>
-<p>The gateway keeps a <code>threebot</code> bridge entry in each profile&#39;s file whenever it writes a Bot&#39;s MCP config, so Antigravity Bots get <code>bot</code> and <code>executor</code> with no setup. A linked file is written through the link. A missing or empty file is linked to <code>~/.gemini</code>&#39;s when that file exists, as T3 does. The entry holds no token, and Bot deletion needs no cleanup: the deleted Bot&#39;s <code>.mcp.json</code> goes with its folder, so the bridge has nothing to serve there.</p>
+<p>When T3 Code supports project-scoped MCP settings (<code>projectSettingsOverrides[projectId].mcpServers</code>), T3 injects <code>bot</code> (and <code>executor</code> when configured) directly into Antigravity ACP sessions just like Claude Code, Codex, and OpenCode. In that mode the gateway skips adding the <code>threebot</code> stdio bridge to T3&#39;s Antigravity profiles and removes any previous Threebot-installed entry from T3-owned regular profile configs, while leaving <code>~/.gemini/config/mcp_config.json</code> intact for standalone Antigravity CLI. If <code>~/.gemini/config/mcp_config.json</code> is symlinked into T3&#39;s profile and has <code>threebot</code> installed, the bridge reads <code>.bot/mcp-t3.json</code> inside T3 sessions and skips servers T3 already injects, avoiding duplicate <code>bot__*</code> / <code>executor__*</code> tools while keeping standalone Antigravity CLI working.</p>
+<p>On older T3 Code without project-scoped MCP settings, Antigravity&#39;s ACP <code>session/new</code> only receives T3&#39;s <code>t3-code</code> server and Antigravity has no per-project MCP file. It loads only <code>$GEMINI_HOME/config/mcp_config.json</code>, and T3 sets <code>GEMINI_HOME</code> to a private profile per Antigravity instance: <code>~/.t3/userdata/providers/antigravity/&lt;instance&gt;/</code> (set <code>T3_STATE_DIR</code> if T3&#39;s state lives elsewhere). Newer T3 links that profile&#39;s <code>mcp_config.json</code> to <code>~/.gemini/config/mcp_config.json</code>.</p>
+<p>In that fallback mode, the gateway keeps a <code>threebot</code> bridge entry in each profile&#39;s file whenever it writes a Bot&#39;s MCP config, so Antigravity Bots still get <code>bot</code> and <code>executor</code> with no setup. A linked file is written through the link. A missing or empty file is linked to <code>~/.gemini</code>&#39;s when that file exists, as T3 does. The entry holds no token, and Bot deletion needs no cleanup: the deleted Bot&#39;s <code>.mcp.json</code> goes with its folder, so the bridge has nothing to serve there.</p>
 <p>For a standalone Antigravity outside T3, install the bridge in <code>~/.gemini</code> by hand:</p>
 <pre><code class="language-bash">threebot bridge install
 threebot bridge status     # config path, bridge path, installed?

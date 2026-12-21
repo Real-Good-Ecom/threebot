@@ -19,7 +19,7 @@ targets:
         PRODUCT_NAME: Threebot
         EXECUTABLE_NAME: ThreebotMac
         PRODUCT_BUNDLE_IDENTIFIER: tools.swk.threebot
-        MARKETING_VERSION: "0.1.62"
+        MARKETING_VERSION: "0.1.63"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO

@@ -29,6 +29,9 @@ import { workspaceFilePath } from "../lib/workspaceLinks";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./ToolCallGroup.css";
 
+// The chat builds its tool rows with this parser; both load together, only when tool activity shows.
+export { toToolCallSummary } from "../lib/toolCalls";
+
 const DIFF_PREVIEW_LIMIT = 80;
 
 export type ToolCallGroupEntry = {
@@ -622,11 +625,14 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   entry,
   onOpenFile,
   resolveImage,
+  hydrated = false,
 }: {
   entry: ToolCallGroupEntry;
   threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
+  /** True when hydrating an already-painted placeholder slot, to omit the opacity-0 entrance animation. */
+  hydrated?: boolean;
 }) {
   const ordered = useMemo(() => orderToolCallsErrorsFirst(entry.calls), [entry.calls]);
   const failedCalls = useMemo(() => ordered.filter((call) => call.status === "failed"), [ordered]);
@@ -653,12 +659,13 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   if (!entry.calls.length) return null;
 
   const primaryCategory = ordered[0].category;
+  const showMixedErrorSurface = hasErrors && !errorsOnly;
   const showCompleted = expanded && completedCalls.length > 0;
-  const showErrorsOnlyList = errorsOnly && expanded;
+  const showFailedInList = expanded && hasErrors && !showMixedErrorSurface;
 
   return (
     <section
-      className="tool-call-group fade-up"
+      className={hydrated ? "tool-call-group" : "tool-call-group fade-up"}
       data-tool-group={entry.id}
       data-tool-group-status={hasErrors ? "error" : "ok"}
       aria-label={hasErrors ? `${summary}, ${failedCalls.length} failed` : summary}
@@ -694,7 +701,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
       </button>
 
       {/* Mixed group: errors surface first, visibly expanded even while completed steps stay collapsed. */}
-      {hasErrors && !errorsOnly && (
+      {showMixedErrorSurface && (
         <div className="tool-error-surface" data-tool-error-surface="true">
           {failedCalls.map((call) => (
             <ToolCallRow
@@ -708,10 +715,10 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         </div>
       )}
 
-      {/* Controlled expandable region for completed steps (or errors-only groups). */}
-      {(showCompleted || showErrorsOnlyList) && (
+      {/* Controlled expandable region for completed steps (or errors-only / placeholder-hydrated groups). */}
+      {(showCompleted || showFailedInList) && (
         <div id={listId} className="tool-group-list">
-          {showErrorsOnlyList &&
+          {showFailedInList &&
             failedCalls.map((call) => (
               <ToolCallRow
                 key={call.id}

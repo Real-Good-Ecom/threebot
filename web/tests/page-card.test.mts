@@ -20,10 +20,10 @@ const directory = await mkdtemp(join(tmpdir(), 'bot-page-card-'));
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, ssr: { noExternal: true },
   plugins: [{ name: 'page-card-test', resolveId: id => id.endsWith('virtual:page-card-test') ? '\0page-card-test' : undefined,
-    load: id => id === '\0page-card-test' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { PageCard } from ${JSON.stringify(`${source}components/Cards.tsx`)}; export { t3 } from ${JSON.stringify(`${source}lib/t3.ts`)};` : undefined }],
+    load: id => id === '\0page-card-test' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { PageCard } from ${JSON.stringify(`${source}components/Cards.tsx`)}; export { t3 } from ${JSON.stringify(`${source}lib/t3.ts`)}; export { canonicalHostPath } from ${JSON.stringify(`${source}lib/workspaceLinks.ts`)};` : undefined }],
   build: { ssr: 'virtual:page-card-test', write: false, rollupOptions: { output: { entryFileNames: 'entry.mjs', chunkFileNames: '[name]-[hash].mjs' } } } });
 for (const output of bundle.output) { const path = join(directory, output.fileName); await mkdir(dirname(path), { recursive: true }); await writeFile(path, output.type === 'chunk' ? output.code : output.source); }
-const { createElement: h, act, createRoot, PageCard, t3 } = await import(pathToFileURL(join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, PageCard, t3, canonicalHostPath } = await import(pathToFileURL(join(directory, 'entry.mjs')).href);
 const entry = { kind: 'page', id: 'counter-item', attachmentId: 'counter-file', title: 'Sample counter card', heights: [], height: 480 };
 const html = '<!doctype html><html><head><title>Counter</title></head><body><h1>Counter</h1><button onclick="this.textContent=Number(this.textContent)+1">0</button></body></html>';
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -185,6 +185,28 @@ test('an open viewer keeps its page until Reload and retains a failed draft', as
   assert.equal(updateBar.textContent, '', 'no update bar is left behind by the composer');
   assert.equal(dialog.querySelector('.resource-composer [role="status"]').textContent, 'Sent');
   assert.ok(!dialog.querySelector('.resource-composer [role="alert"]'), 'the alert clears on the next send');
+});
+
+test('an unsent draft on a Windows page survives a revision that changes only case and slashes', async () => {
+  const show = async value => settle(() => root.render(h(PageCard, { entry: value, threadId: 'thread', onAsk: async () => {} })));
+  const type = async text => {
+    const textarea = document.querySelector('dialog').querySelector('textarea');
+    await settle(() => { Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea, text); textarea.dispatchEvent(new window.Event('input', { bubbles: true })); });
+  };
+  const close = async () => click(document.querySelector('dialog button[aria-label="Close page"]'));
+  const draft = () => document.querySelector('dialog').querySelector('textarea').value;
+  const original = { ...entry, artifactPath: canonicalHostPath('C:\\Work\\Report.html') };
+  const revised = { ...entry, attachmentId: 'revision-2', artifactPath: canonicalHostPath('c:/work/report.html') };
+  assert.notEqual(revised.artifactPath, original.artifactPath, 'the revision is spelled differently');
+  await show(original); await click(openButton()); await type('Please revise'); await close();
+  await show(revised); await click(openButton());
+  assert.equal(draft(), 'Please revise', 'the draft follows the file, not its spelling');
+  await close(); await settle(() => root.unmount());
+  root = createRoot(host); await show(revised); await click(openButton());
+  assert.equal(draft(), 'Please revise', 'a remounted card finds the same draft');
+  await close(); await show({ ...entry, attachmentId: 'other', artifactPath: canonicalHostPath('C:\\Work\\Other.html') }); await click(openButton());
+  assert.equal(draft(), '', 'another file keeps its own draft');
+  await type(''); await close(); await show(original); await click(openButton()); await type(''); await close();
 });
 
 test('Page CSP cannot be bypassed by a commented-out head tag or existing theme style', async () => {

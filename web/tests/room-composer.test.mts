@@ -33,10 +33,10 @@ const bundle = await buildOnce({
     load: (id) => id === "\0room-composer" ? `
       export { createElement, act, StrictMode } from "react";
       export { createRoot } from "react-dom/client";
-      export { RoomComposer } from ${JSON.stringify(roomView)};
+      export { RoomComposer, RoomView } from ${JSON.stringify(roomView)};
       export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
-      export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};
+      export { t3, T3Client } from ${JSON.stringify(`${src}lib/t3.ts`)};
       export { readRoomDraft } from ${JSON.stringify(`${src}lib/roomDrafts.ts`)};
       export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};
       export { catalog as es } from ${JSON.stringify(fileURLToPath(new URL("../../shared/i18n/locales/es.mts", import.meta.url)))};` : undefined,
@@ -364,4 +364,40 @@ test("a late room receipt only clears the submitted text and files, even after a
   const persisted = runtime.readRoomDraft("room-1");
   assert.equal(persisted.text, "Next message");
   assert.deepEqual(persisted.attachments.map(item => item.name), ["second.png"]);
+});
+
+test("a mixed room subscribes on each member's machine and renders the remote reply once", async (t) => {
+  const { t3, T3Client, useApp, RoomView } = runtime;
+  const at = "2026-01-01T00:00:00Z";
+  const room = {
+    id: "mixed", name: "Team", members, formerMembers: [{ ...members[1], slug: "gamma", threadId: "old", removed: true }],
+    settings: { mode: "panel", lead: "alpha", defaultResponder: "everyone", mentionPolicy: "anywhere" },
+    turns: [{ id: "turn", at, text: "Review", status: "done", runs: [{ slug: "beta", runId: "run", replyItemId: "reply", status: "replied" }] }],
+  };
+  const bots = { alpha: { ...members[0], environmentId: "local" }, beta: { ...members[1], environmentId: "local", activeEnvironmentId: "peer" } };
+  const historicalBots = { archived: { slug: "gamma", environmentId: "peer" } };
+  const machines = [{ environmentId: "peer", route: "direct" }, { environmentId: "other", route: "direct" }];
+  useApp.setState({ bots, historicalBots, machines, selectedRoom: room.id, roomView: room, roomStale: false, roomGone: false, threadData: {} });
+  const streams = new Map();
+  t.mock.method(T3Client.prototype, "connect", () => {});
+  const stream = function (this: { environmentId?: string }, tag, payload, receive) {
+    assert.equal(tag, "orchestration.subscribeThread");
+    assert.equal(payload.acceptBoundedSnapshot, undefined);
+    const key = `${this.environmentId ?? "local"}/${payload.threadId}`;
+    streams.set(key, receive);
+    return { cancel() { streams.delete(key); }, done: new Promise(() => {}), live: () => true };
+  };
+  t.mock.method(T3Client.prototype, "stream", stream);
+  t.mock.method(t3, "stream", stream);
+  await runtime.act(async () => root.render(runtime.createElement(RoomView, { roomId: room.id })));
+  assert.deepEqual([...streams.keys()].sort(), ["local/thread-alpha", "peer/old", "peer/thread-beta"]);
+  const reply = { id: "reply", threadId: "thread-beta", runId: "run", type: "assistant_message", text: "Remote answer", status: "completed", ordinal: 1, updatedAt: at };
+  await runtime.act(async () => streams.get("peer/thread-beta")({ kind: "snapshot", projection: { turnItems: [reply] } }));
+  assert.equal(host.textContent.match(/Remote answer/g)?.length, 1);
+  assert.equal(useApp.getState().roomView.members[1].threadId, "thread-beta", "the saved room keeps the wire ID");
+  await runtime.act(async () => useApp.setState({ bots: { ...bots, beta: { ...bots.beta, activeEnvironmentId: "other" } } }));
+  assert.deepEqual([...streams.keys()].sort(), ["local/thread-alpha", "other/thread-beta", "peer/old"]);
+  assert.doesNotMatch(host.textContent, /Remote answer/, "moving the Bot stops reading its old thread data");
+  await runtime.act(async () => useApp.setState({ machines: [{ environmentId: "peer", route: "linked" }, { environmentId: "other", route: "none" }] }));
+  assert.deepEqual([...streams.keys()], ["local/thread-alpha"], "link-only and expired routes cannot stream directly");
 });

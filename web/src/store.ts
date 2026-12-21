@@ -28,8 +28,6 @@ export {
 
 export {
   refreshRoutineAlerts,
-  updateRoutineAlerts,
-  refreshRoutineRuns,
   refreshBots,
   refreshPreviews,
   subscribeTasks,
@@ -61,10 +59,6 @@ export {
   setBotMainThreadModel,
   retryBotModelWrite,
   dismissBotModelSync,
-  avatarDrawingModel,
-  startAvatarDrawing,
-  readDrawingOption,
-  discardAvatarDrawing,
   saveFallbackModel,
   resolvedSnoozes,
   saveSettings,
@@ -127,6 +121,9 @@ export {
   startSideChat,
   openSideChat,
   closeSideChat,
+  cancelSideChatOpen,
+  markSideChatShown,
+  setSideChatReady,
   bringBackSideChat,
   deleteSideChat,
   navigateSearchHit,
@@ -151,6 +148,8 @@ export {
 export {
   select,
   openExchange,
+  dropInvalidExchange,
+  invalidatingExchange,
   openRoutineHandoff,
   setDetailsOpen,
   setSidebarCompact,

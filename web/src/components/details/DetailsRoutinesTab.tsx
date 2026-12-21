@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Clock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ModelLabel, ModelPicker, modelDisplayName } from "../ModelPicker";
 import { IconButton, Pill, Switch } from "../ui";
-import { openDialog, selectThread, toast, updateRoutineAlerts, useApp } from "../../store";
+import { openDialog, selectThread, toast, useApp } from "../../store";
+import { updateRoutineAlerts } from "../../store/routineRuns";
 import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isCompletedOneShotRoutine, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
@@ -18,10 +19,11 @@ import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } fro
 import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
 import { saveGatewayRoutineChain } from "../../lib/routineChains";
 import { RoutineFailoverLine } from "../ModelFailoverNotice";
-import { StarterRoutineDialog } from "../QuickstartCard";
-import { routineReadyBots } from "../../lib/quickstart";
+import { StarterRoutineDialog } from "../StarterRoutineDialog";
+import { routineReadyBots } from "../../lib/starterRoutines";
 import { RoutineHandoffBadge, RoutineHandoffsSection } from "../RoutineHandoffs";
 import { useRoutineHandoffs, type RoutineHandoff } from "../../lib/routineHandoffs";
+import { useT } from "../../i18n";
 
 export function DetailsSection({ title, children, action, headingRef, headingTabIndex }: { title: string; children: React.ReactNode; action?: React.ReactNode; headingRef?: React.Ref<HTMLDivElement>; headingTabIndex?: number }) {
   return (
@@ -48,10 +50,77 @@ export function DetailsRoutinesTab({
   onCreate: () => void;
   routinesOnly: boolean;
 }) {
+  const t = useT();
   // One read for every row's handoff badge; nothing is shown until a routine has handed something off.
   const handoffs = useRoutineHandoffs(tasks.length ? { bot: bot.slug } : null, tasks.map((task) => task.lastRunAt ?? "").join("|")).data?.handoffs;
   const [starterOpen, setStarterOpen] = useState(false);
+  const [completedOpen, setCompletedOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState("");
+  const clearingRef = useRef(false);
+  const completedListId = useId();
   const starterReady = useApp((s) => routineReadyBots({ [bot.slug]: bot }, s.machines).length > 0);
+  const machines = useApp((s) => s.machines);
+  const routineRuns = useApp((s) => s.routineRuns);
+  const routineRunsStale = useApp((s) => s.routineRunsStale);
+  const threads = useApp((s) => s.threads);
+  const threadData = useApp((s) => s.threadData);
+  const previews = useApp((s) => s.previews);
+  const localEnvId = machines?.find((machine) => machine.local)?.environmentId;
+
+  useEffect(() => {
+    setCompletedOpen(false);
+    setConfirmClear(false);
+    setClearError("");
+  }, [bot.slug]);
+
+  const activeTasks: ScheduledTask[] = [];
+  const completedTasks: ScheduledTask[] = [];
+  for (const task of tasks) {
+    const local = isLocalRoutineTask(task, localEnvId);
+    const knownRun = local ? routineRuns[task.id] : undefined;
+    const stale = routineRunsStale[task.id] === true;
+    const thread = shellWithCard({ threads, threadData, previews }, knownRun?.threadId ?? task.threadId);
+    const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+    const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+    const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+    const currentRun = local && !stale && knownRunCurrent && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
+    const needsAttention = currentRun && !!thread?.pendingRuntimeRequest && !thread.archivedAt;
+    const runFailed = currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed";
+    const streak = observedFailureStreak({ task, runRef: knownRun, stale, local, thread });
+    const actionable = needsAttention || runFailed || streak >= REPEATED_FAILURE_THRESHOLD;
+    if (isCompletedOneShotRoutine(task, { actionable })) completedTasks.push(task);
+    else activeTasks.push(task);
+  }
+
+  useEffect(() => {
+    if (completedTasks.length === 0) {
+      setConfirmClear(false);
+      setCompletedOpen(false);
+    }
+  }, [completedTasks.length]);
+
+  const clearCompleted = async () => {
+    if (clearingRef.current || completedTasks.length === 0) return;
+    clearingRef.current = true;
+    setClearing(true);
+    setClearError("");
+    const snapshot = [...completedTasks];
+    let firstError = "";
+    try {
+      for (const task of snapshot) {
+        try { await removeRoutine(task); }
+        catch (cause) { if (!firstError) firstError = cause instanceof Error ? cause.message : t("bots.routines.clearCompletedError"); }
+      }
+      if (firstError) setClearError(firstError);
+      else { setConfirmClear(false); setCompletedOpen(false); }
+    } finally {
+      clearingRef.current = false;
+      setClearing(false);
+    }
+  };
+
   return (
     <div className={routinesOnly ? "" : "routine-section"}>
       {starterOpen && <StarterRoutineDialog initialBot={bot.slug} title="Start a routine" onClose={() => setStarterOpen(false)} />}
@@ -79,9 +148,52 @@ export function DetailsRoutinesTab({
             )}
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl bg-card">
-            {tasks.map((t) => <RoutineRow key={t.id} task={t} onOpen={() => onOpenRoutine(t.id)} handoffs={handoffs} botSlug={bot.slug} />)}
-          </div>
+          <>
+            {activeTasks.length > 0 && (
+              <div className="overflow-hidden rounded-2xl bg-card" data-active-routines="">
+                {activeTasks.map((task) => <RoutineRow key={task.id} task={task} onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
+              </div>
+            )}
+            {completedTasks.length > 0 && (
+              <div className={activeTasks.length > 0 ? "mt-3" : undefined} data-completed-routines="">
+                <div className="flex items-center gap-2 px-1">
+                  <button
+                    type="button"
+                    aria-expanded={completedOpen}
+                    aria-controls={completedListId}
+                    onClick={() => setCompletedOpen((open) => !open)}
+                    className="flex min-h-8 items-center gap-1.5 text-[12.5px] text-muted hover:text-fg"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" className={clsx("shrink-0 transition-transform", completedOpen && "rotate-90")} />
+                    <span>{t("bots.routines.completedDisclosure", { count: completedTasks.length })}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearing}
+                    onClick={() => { setClearError(""); setConfirmClear((open) => !open); }}
+                    className="ml-auto min-h-8 px-1.5 text-[12px] text-muted hover:text-fg disabled:opacity-40"
+                  >
+                    {t("bots.routines.clearCompleted")}
+                  </button>
+                </div>
+                {confirmClear && (
+                  <div className="mt-1.5 rounded-xl bg-elevated px-3 py-2 text-[12.5px]">
+                    <p>{t("bots.routines.clearCompletedConfirm", { count: completedTasks.length })}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Pill variant="soft" disabled={clearing} onClick={() => setConfirmClear(false)}>{t("common.cancel")}</Pill>
+                      <Pill variant="danger" disabled={clearing} onClick={() => void clearCompleted()}>{t("bots.routines.clearCompletedAction")}</Pill>
+                    </div>
+                  </div>
+                )}
+                {clearError && <p role="alert" className="mt-1.5 px-1 text-[12px] text-danger">{clearError}</p>}
+                {completedOpen && (
+                  <div id={completedListId} className="mt-1.5 overflow-hidden rounded-2xl bg-card">
+                    {completedTasks.map((task) => <RoutineRow key={task.id} task={task} onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         )}
       </DetailsSection>
     </div>

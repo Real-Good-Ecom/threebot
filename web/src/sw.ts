@@ -229,6 +229,8 @@ async function receiveSharedContent(request: Request): Promise<Response> {
   return Response.redirect(target.href, 303);
 }
 
+const STATIC_IMPORT = /(?<![.$\w])(from|import)\s*(["'])(\.\/[^"'?#]+\.js)\2/g;
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
@@ -245,23 +247,37 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(caches.open(SHELL).then(async (cache) => (await cache.match(INDEX, MATCH)) || fetch(request)));
     return;
   }
-  const key = url.href;
+  const isChunkRetry = url.pathname.endsWith(".js") && /^\?retry=\d+$/.test(url.search);
+  const key = isChunkRetry ? `${url.origin}${url.pathname}` : url.href;
   const entry = STATIC.get(key);
   if (!entry) return;
   // An evicted or on-demand entry may be served from the network only if it belongs to this worker.
   event.respondWith(caches.open(SHELL).then(async (cache) => {
     const cached = await cache.match(key, MATCH);
-    if (cached) return cached;
-    const previous = await Promise.all((await caches.keys())
-      .filter((k) => k !== SHELL && isShell(k))
-      .map((k) => caches.open(k)));
-    // A chunk the page loaded before this worker controlled it may sit in the HTTP cache: offline,
-    // that copy (checked like any other) is the only one there is.
-    const response = await reused(entry, url, previous)
-      ?? await verifiedResponse(entry, "only-if-cached").catch(() => verifiedResponse(entry));
-    try {
-      await cache.put(key, response.clone());
-    } catch { /* Quota exceeded or cache write failure must not break the current view */ }
+    let response = cached;
+    if (!response) {
+      const previous = await Promise.all((await caches.keys())
+        .filter((k) => k !== SHELL && isShell(k))
+        .map((k) => caches.open(k)));
+      // A chunk the page loaded before this worker controlled it may sit in the HTTP cache: offline,
+      // that copy (checked like any other) is the only one there is.
+      response = await reused(entry, isChunkRetry ? new URL(key) : url, previous)
+        ?? await verifiedResponse(entry, "only-if-cached").catch(() => verifiedResponse(entry));
+      try {
+        await cache.put(key, response.clone());
+      } catch { /* Quota exceeded or cache write failure must not break the current view */ }
+    }
+    // Propagate ?retry=N to transitive optional static imports (never core chunks) so WebKit
+    // builds affected by bug 327747 bypass poisoned module-map entries at every depth.
+    if (isChunkRetry) {
+      const text = await response.text();
+      const rewritten = text.replace(STATIC_IMPORT, (full, kw: string, quote: string, rel: string) => {
+        const target = new URL(rel, key).href;
+        return STATIC.get(target)?.optional ? `${kw}${quote}${rel}${url.search}${quote}` : full;
+      });
+      const contentType = response.headers.get("content-type") || "text/javascript; charset=utf-8";
+      return new Response(rewritten, { status: response.status, statusText: response.statusText, headers: { "content-type": contentType } });
+    }
     return response;
   }));
 });

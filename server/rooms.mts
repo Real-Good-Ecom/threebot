@@ -64,6 +64,10 @@ export type RoomMember = {
   slug: string;
   /** The Bot's display name when the member was added; the roster wins while it exists. */
   name?: string;
+  /** Reserved before launch so a lost reply can be retried, even after a restart. */
+  pendingLaunch?: { goneSince?: number; projectId: string; threadId: string; commandId: string; title: string; runtimeMode: string; modelSelection: unknown };
+  /** A competing success can still confirm this command after a refusal released its reservation. */
+  refusedLaunchId?: string;
   /** Null until its room thread is launched. */
   threadId: string | null;
   status: RoomMemberStatus;
@@ -501,13 +505,17 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
       });
     },
     /** Stores one member's resolved launch (thread id, mode, model) and status. */
-    async setMember(id: string, slug: string, patch: Partial<RoomMember>): Promise<Room> {
+    async setMember(id: string, slug: string, patch: Partial<RoomMember> | ((current: Readonly<RoomMember>) => Partial<RoomMember> | null)): Promise<Room> {
       return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) throw new RoomsError("no such room", 404);
         const member = room.members.find((candidate) => candidate.slug === slug);
         if (!member) throw new RoomsError("no such member", 404);
-        Object.assign(member, patch);
+        // Decide against the committed member inside the write queue. Two launchers can
+        // observe the same pending member before either one reserves its command.
+        const changes = typeof patch === "function" ? patch(member) : patch;
+        if (!changes) return room;
+        Object.assign(member, changes);
         await save(state);
         return clone(room);
       });

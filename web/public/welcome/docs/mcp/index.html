@@ -82,6 +82,44 @@
           "item": "https://threebot.dev/docs/mcp/"
         }
       ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/mcp/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Threebot keep its own copy of my MCP server settings?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Threebot reads and writes T3 Code's own settings (mcpServers, globally or per Bot) and keeps no copy. A server you add in Settings → Apps is the same server T3 Code shows, and its secrets stay write-only in T3's secret store."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which MCP servers can I add from the catalog, and how are they checked?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Official servers connect over HTTP with the vendor's own OAuth sign-in, so no token is pasted anywhere. Community servers run a local command: catalog maintainers review them, pin the package they run, and mark their secret settings as sensitive. Every enabled server also passes a real initialize and tools/list handshake before it is saved."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do my MCP tools work in Claude Code, Codex and Gemini alike?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. T3 Code gives every session the enabled servers whichever harness runs it: Claude Code, Codex, Grok, OpenCode and ACP agents such as Antigravity (Gemini). ACP agents that can't use URL servers get the command servers only. Each Bot also gets Threebot's own bot server in every harness."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can one Bot have MCP servers that other Bots don't?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. A Bot is a T3 Code project, so it can have servers of its own or switch a global server on or off for itself alone. Everything else keeps using the global list."
+          }
+        }
+      ]
     }
   ]
 }
@@ -111,7 +149,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +252,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -233,12 +273,18 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#server-icons">Server icons</a>
     <a href="#built-in-bot-mcp-server-threebot-docs">Built-in bot MCP server &amp; threebot_docs</a>
     <a href="#t3-labs-mcp-gateway-curated-mcp-store">T3 Labs MCP Gateway &amp; Curated MCP Store</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#does-threebot-keep-its-own-copy-of-my-mcp-server-settings">Does Threebot keep its own copy of my MCP server settings?</a>
+    <a class="sub" href="#which-mcp-servers-can-i-add-from-the-catalog-and-how-are-they-checked">Which MCP servers can I add from the catalog, and how are they checked?</a>
+    <a class="sub" href="#do-my-mcp-tools-work-in-claude-code-codex-and-gemini-alike">Do my MCP tools work in Claude Code, Codex and Gemini alike?</a>
+    <a class="sub" href="#can-one-bot-have-mcp-servers-that-other-bots-don-t">Can one Bot have MCP servers that other Bots don&#39;t?</a>
     <a href="#gateway-routes">Gateway routes</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -271,7 +317,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/mcp.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -330,6 +376,15 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <ul><li><strong>Vault (<code>vault_*</code>):</strong> <code>vault_list</code>, <code>vault_fill_password</code>, <code>vault_fill_username</code>, <code>vault_save_login</code>, <code>vault_secret_file</code>, <code>vault_save_contact</code>.</li><li><strong>Memory (<code>memory_search</code>):</strong> Read-only ranked search over the Bot&#39;s <code>MEMORY.md</code>, <code>memory/notes/</code>, <code>memory/log.md</code>, and shared memory.</li><li><strong>Routine progress (<code>routine_progress_read</code>, <code>routine_progress_save</code>):</strong> Per-routine checkpoint note under <code>.bot/routines/</code>.</li><li><strong>Routine handoffs (<code>routine_handoff_send</code>, <code>routine_handoff_list</code>, <code>routine_handoff_reply</code>):</strong> Ask or update another Bot on the same machine from one of your routines without waking it again for evidence it was already woken for (<code>wake_if_changed</code>, <code>record_only</code>, <code>force_wake</code>), and record answers to a wake&#39;s <code>requestId</code>. See <a href="/docs/routines/#bot-handoffs-across-runs">Routines → Bot Handoffs Across Runs</a>.</li><li><strong>Projects board (<code>projects_*</code>):</strong> Available when <strong>Settings → Beta → Projects board</strong> is enabled.</li><li><strong>Local docs (<code>threebot_docs</code>):</strong> Read-only tool (<code>{ action: &quot;list&quot; | &quot;search&quot; | &quot;read&quot;, query?: string, slug?: string }</code>) serving the exact bundled offline docs for the running Threebot version (iOS/Android setup, remote access, routines, gate scripts, themes, troubleshooting, and MCP guides) with bounded output and strict slug validation.</li></ul>
 <h2 id="t3-labs-mcp-gateway-curated-mcp-store">T3 Labs MCP Gateway &amp; Curated MCP Store</h2>
 <ul><li><strong>T3 Labs MCP Gateway:</strong> When T3 Code enables <code>mcpGateway.*</code>, Threebot lists managed gateway connectors (<code>GET /api/mcp/gateway</code>, with optional <code>?projectId=</code> for a Bot&#39;s own HTTP servers) and runs their OAuth lifecycle through <code>POST /api/mcp/gateway/{start,complete,sign-out}</code> (with optional <code>projectId</code> in the body) without ever exposing credentials to the browser. On an older T3 Code that ignores <code>projectId</code> and does not echo it back, per-project gateway status quietly reports <code>supported: false</code>.</li><li><strong>Curated MCP Store (<code>swk-tools/threebot-catalog</code>):</strong> Browse <strong>Official Verified</strong> HTTP OAuth servers and <strong>Reviewed Community</strong> <code>stdio</code> servers directly inside <strong>Settings → Apps → Browse</strong>. See <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>.</li></ul>
+<h2 id="faq">FAQ</h2>
+<h3 id="does-threebot-keep-its-own-copy-of-my-mcp-server-settings">Does Threebot keep its own copy of my MCP server settings?</h3>
+<p>No. Threebot reads and writes T3 Code&#39;s own settings (<code>mcpServers</code>, globally or per Bot) and keeps no copy. A server you add in <strong>Settings → Apps</strong> is the same server T3 Code shows, and its secrets stay write-only in T3&#39;s secret store.</p>
+<h3 id="which-mcp-servers-can-i-add-from-the-catalog-and-how-are-they-checked">Which MCP servers can I add from the catalog, and how are they checked?</h3>
+<p>Official servers connect over HTTP with the vendor&#39;s own OAuth sign-in, so no token is pasted anywhere. Community servers run a local command: catalog maintainers review them, pin the package they run, and mark their secret settings as sensitive. Every enabled server also passes a real <code>initialize</code> and <code>tools/list</code> handshake before it is saved.</p>
+<h3 id="do-my-mcp-tools-work-in-claude-code-codex-and-gemini-alike">Do my MCP tools work in Claude Code, Codex and Gemini alike?</h3>
+<p>Yes. T3 Code gives every session the enabled servers whichever harness runs it: Claude Code, Codex, Grok, OpenCode and ACP agents such as Antigravity (Gemini). ACP agents that can&#39;t use URL servers get the command servers only. Each Bot also gets Threebot&#39;s own <code>bot</code> server in every harness.</p>
+<h3 id="can-one-bot-have-mcp-servers-that-other-bots-don-t">Can one Bot have MCP servers that other Bots don&#39;t?</h3>
+<p>Yes. A Bot is a T3 Code project, so it can have servers of its own or switch a global server on or off for itself alone. Everything else keeps using the global list.</p>
 <h2 id="gateway-routes">Gateway routes</h2>
 <div class="table-wrap"><table><thead><tr><th>Route</th><th>Does</th></tr></thead><tbody><tr><td><code>GET /api/mcp</code></td><td><code>{ supported, servers, projects, icons, gateway? }</code> for this machine. <code>icons</code> are the ones T3&#39;s gateway list carried.</td></tr><tr><td><code>GET /api/mcp/icons</code></td><td><code>{ icons }</code>: each server&#39;s icon by name, T3&#39;s (<code>mcpGateway.serverIcons</code>) else one the gateway found from the server&#39;s address.</td></tr><tr><td><code>GET /api/mcp/gateway</code></td><td>Lists servers from T3 Labs MCP Gateway (<code>mcpGateway.*</code>). Accepts optional <code>?environmentId=</code> and <code>?projectId=</code> (per-project rows require T3 to echo matching <code>projectId</code>).</td></tr><tr><td><code>POST /api/mcp/gateway/start</code> / <code>complete</code> / <code>sign-out</code></td><td>OAuth sign-in and sign-out lifecycle for T3 Labs MCP Gateway servers (<code>{ name, projectId?, callbackUrl? }</code>, optional <code>?environmentId=</code>).</td></tr><tr><td><code>PUT</code> / <code>DELETE /api/mcp/servers/:name</code></td><td>Add, replace, switch or remove a global server.</td></tr><tr><td><code>PUT</code> / <code>DELETE /api/mcp/projects/:projectId/servers/:name</code></td><td>Give a Bot its own server, or <code>{ enabled }</code> to switch a global one; DELETE goes back to inheriting.</td></tr><tr><td><code>POST /api/mcp/verify</code></td><td>Staged <code>initialize</code> + <code>tools/list</code> for <code>{ name, projectId?, input }</code>; never saves.</td></tr><tr><td><code>POST /api/mcp/sync</code></td><td>Sync MCP server definitions across directly paired machines in the fleet.</td></tr><tr><td><code>GET /api/mcp/projects/:projectId/effective</code></td><td><code>tools.list</code> for the Bot.</td></tr><tr><td><code>GET /api/mcp/machines/:environmentId</code></td><td>A linked machine&#39;s servers, read-only.</td></tr><tr><td><code>POST /api/mcp/sign-in/start</code> / <code>check</code> / <code>complete</code></td><td>T3’s sign-in flow. Each step takes <code>?environmentId=</code> for a paired machine. The check reports whether the agent already finished.</td></tr></tbody></table></div>
     </div>

@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { Clock, ExternalLink, FileText, KeyRound, Monitor, Pencil, Send, Sparkles, Square } from "lucide-react";
 import { Avatar } from "./Avatar";
-import { SubagentRow } from "./ThreadFamily";
+import { SubagentRow } from "./SubagentRow";
 import { sameTaskBot } from "../lib/threadFamily";
 import { Spinner } from "./ui";
 import { assetUrl, openDialog, selectThread, useApp } from "../store";

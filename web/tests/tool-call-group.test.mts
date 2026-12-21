@@ -60,7 +60,8 @@ after(async () => {
 
 const STAMP = "2026-12-08T10:00:00.000Z";
 const bot = { slug: "dev", name: "Dev", workspaceRoot: "/repo" };
-const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {} };
+// The chat passes the parser from the lazily loaded tool activity chunk; without it, tool rows stay out.
+const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {}, toolCallSummary: toolCalls.toToolCallSummary };
 
 function makeItem(type: string, extra: Record<string, unknown> = {}) {
   return {
@@ -138,6 +139,19 @@ test("buildEntries groups consecutive completed tool calls into compact summary 
   assert.equal(groups[2].calls[0].additions, 1);
   assert.equal(groups[2].calls[0].deletions, 1);
   assert.equal(groups.flatMap((g: { calls: any[] }) => g.calls).some((c: { id: string }) => c.id === "vault-1" || c.id === "running-1"), false);
+});
+
+test("buildEntries leaves tool calls out until the tool activity parser is passed, keeping every other row", () => {
+  const items = [
+    makeItem("assistant_message", { id: "msg-1", ordinal: 1, text: "Reading." }),
+    makeItem("dynamic_tool", { id: "read-1", ordinal: 2, toolName: "read_file", input: { path: "/repo/src/a.ts" } }),
+    makeItem("assistant_message", { id: "msg-2", ordinal: 3, text: "Done." }),
+  ];
+  const { toolCallSummary: _parser, ...hidden } = ctx;
+  const without = buildEntries(items, hidden).filter((e: { kind: string }) => e.kind !== "date");
+  const withParser = buildEntries(items, ctx).filter((e: { kind: string }) => e.kind !== "date");
+  assert.deepEqual(without.map((e: { kind: string }) => e.kind), ["bot", "bot"]);
+  assert.deepEqual(withParser.map((e: { kind: string }) => e.kind), ["bot", "tool-group", "bot"]);
 });
 
 test("collapsed group expands via accessible button to reveal all items and diff previews with syntax-colored additions/deletions", async () => {
@@ -586,6 +600,25 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     "/repo",
   );
   assert.equal(escapeImg?.images, undefined);
+
+  // A Windows workspace takes either separator, any drive-letter case and `file:///C:/` URLs, with the same containment.
+  const windowsImages = (path: string, root = "C:\\Users\\me\\bot") => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `win-${path}`, ordinal: 5, toolName: "take_screenshot", output: { screenshotPath: path } }),
+    root,
+  )?.images;
+  for (const [path, root] of [
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:\\Users\\me\\bot"], ["c:/users/ME/bot/shots/chart.png", "C:\\Users\\me\\bot"],
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:/Users/me/bot/"], ["shots\\chart.png", "C:\\Users\\me\\bot"], ["shots/chart.png", "C:\\Users\\me\\bot"],
+    ["file:///C:/Users/me/bot/shots/chart.png#preview", "C:\\Users\\me\\bot"],
+  ]) assert.deepEqual(windowsImages(path, root), [{ kind: "workspace", path: "shots/chart.png", alt: "chart.png" }], `${root} ${path}`);
+  assert.deepEqual(windowsImages("C:\\Users\\me\\bot\\shots\\my#chart%20.png"), [{ kind: "workspace", path: "shots/my#chart%20.png", alt: "my#chart%20.png" }]);
+  for (const path of [
+    "C:\\Users\\me\\bot\\..\\secret.png", "..\\secret.png", "C:\\Users\\me\\bot2\\chart.png", "D:\\Users\\me\\bot\\chart.png",
+    "\\\\server\\share\\chart.png", "//server/share/chart.png", "file://server/share/chart.png", "C:chart.png", "\\Users\\me\\bot\\chart.png",
+    "C:\\Users\\me\\bot\\chart.png:stream", "C:\\Users\\me\\bot\\bad\u0000.png", "https://tracker.example/chart.png",
+  ]) assert.equal(windowsImages(path), undefined, JSON.stringify(path));
+  assert.equal(windowsImages("C:\\chart.png", "C:\\"), undefined, "a drive root is no workspace");
+  assert.equal(windowsImages("/repo/shots\\chart.png", "/repo"), undefined, "a POSIX workspace keeps refusing backslashes");
 
   // Component-level defense-in-depth: even hand-crafted external HTTPS or unsafe URLs never render as <img>.
   const openedFiles: string[] = [];

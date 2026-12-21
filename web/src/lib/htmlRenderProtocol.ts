@@ -1,3 +1,5 @@
+export { safeDownloadFilename, triggerBlobDownload } from "./download.ts";
+
 // Protocol, security policy, width-breakpoint height resolver, LRU measured-height cache,
 // WCAG 3:1 contrast solver, and standalone HTML/PNG helpers for Threebot's `html_render` engine.
 import {
@@ -1160,15 +1162,7 @@ export function parseHtmlRenderMessage(
   return null;
 }
 
-export function safeDownloadFilename(title: string, ext: string): string {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  const cleanExt = ext.replace(/^\.+/, "");
-  return `${slug || "visual"}.${cleanExt}`;
-}
+
 
 /**
  * Render an `html_render` page to a high-DPI PNG `Blob` via a sanitized SVG `<foreignObject>`
@@ -1285,17 +1279,4 @@ export async function renderHtmlToPngBlob(
   });
 }
 
-export function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.hidden = true;
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
+

@@ -22,6 +22,10 @@ type Api = {
   inRange: <T extends { day: string }>(rows: T[], range: number, latestDay: string | null) => T[];
   parse: (rows: Row[], series: Series[]) => Parsed[];
   ranking: (parsed: Parsed[], series: Series[], partialDay: string | null) => Array<Series & { total: number; share: number; shift: number | null }>;
+  findings: (data: unknown) => {
+    totalTokens: number | null; days: number; firstDay: string | null; latestDay: string | null; weekFrom: string | null;
+    leader: { key: string; label: string; color: string; share: number } | null;
+  };
 };
 const charts = (() => {
   const module = { exports: {} as Api };
@@ -95,6 +99,60 @@ test('ranges are calendar days, shares are per day, and the sidebar shift leaves
   assert.equal(linux.shift, 25);
   assert.equal(ranks.find((r) => r.key === 'Windows')!.shift, 0, 'the partial day is not in the shift');
   assert.equal(charts.ranking(parsed.slice(0, 1), series, null)[0].shift, null, 'one day has no shift');
+});
+
+test('key findings come from complete days in data.json: total tokens, days covered and the 7-day leading lab', () => {
+  const day = (d: string, tokens: Record<string, number>) => ({ day: d, tokens, output: {}, turns: {} });
+  const data = charts.clean({
+    generatedAt: '2026-12-20T09:00:00Z',
+    days: [
+      day('2026-12-01', { Anthropic: 900, OpenAI: 100 }), // outside the last 7 days
+      day('2026-12-13', { Anthropic: 100, Google: 300 }),
+      day('2026-12-15', { OpenAI: 0 }), // nothing used: not a covered day
+      day('2026-12-19', { Anthropic: 100, Google: 500, OpenAI: 0 }),
+    ],
+  });
+  const f = charts.findings(data);
+  assert.equal(f.totalTokens, 2000);
+  assert.equal(f.days, 3);
+  assert.equal(f.firstDay, '2026-12-01');
+  assert.equal(f.latestDay, '2026-12-19');
+  assert.equal(f.weekFrom, '2026-12-13');
+  assert.equal(f.leader?.key, 'Google');
+  assert.equal(f.leader?.color, '#56ca80', 'the lab keeps its chart colour');
+  assert.equal(Math.round(f.leader!.share * 10) / 10, 80, '800 of 1,000 tokens in the 7 days to Dec 19');
+  // The newest day is left out while it is still being counted.
+  const partial = charts.findings(charts.clean({ generatedAt: '2026-12-19T09:00:00Z', days: [day('2026-12-18', { OpenAI: 10 }), day('2026-12-19', { Anthropic: 999 })] }));
+  assert.equal(partial.totalTokens, 10);
+  assert.equal(partial.leader?.key, 'OpenAI');
+  assert.deepEqual(plain(charts.findings(charts.clean(null))), { totalTokens: null, days: 0, firstDay: null, latestDay: null, weekFrom: null, leader: null });
+});
+
+test('/stats/ leads with live key findings, a Copy link and an FAQ that matches its FAQPage data', () => {
+  const html = read('stats/index.html');
+  // Key findings sit right above the first chart, with placeholders until data.json loads, never typed-in numbers.
+  const findings = html.slice(html.indexOf('<section class="findings"'), html.indexOf('<section class="stat-section" id="labs"'));
+  assert.ok(findings.length > 0 && html.indexOf('</header>') < html.indexOf('<section class="findings"'), 'between the header and the first chart');
+  for (const name of ['tokens', 'leader', 'days']) assert.match(findings, new RegExp(`data-finding="${name}">&mdash;<`), `${name} starts empty`);
+  assert.doesNotMatch(findings.replace(/<[^>]+>/g, ''), /\d{2,}|\d+(\.\d+)?[KMB%]/, 'no hard-coded numbers');
+  assert.match(findings, /<noscript>[^<]*<\/noscript>/, 'a note for visitors without JavaScript');
+  assert.match(html, /S\.load\(\)\.then\(\(next\) => \{ data = next; drawFindings\(\);/);
+  // Copy link: the canonical address, a plain link without a clipboard.
+  assert.match(html, /<div class="hero-top">\s*<span class="eyebrow">[\s\S]*?<a class="btn sm ghost share-link" href="https:\/\/threebot\.dev\/stats\/" data-copy-link aria-live="polite">Copy link<\/a>/);
+  assert.match(html, /if \(share && navigator\.clipboard\)[\s\S]*?navigator\.clipboard\.writeText\(share\.href\)/);
+  // FAQ: visible questions and the FAQPage data say the same thing.
+  const graph = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].flatMap((m) => JSON.parse(m[1])['@graph']);
+  const faq = graph.find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  const visible = [...html.slice(html.indexOf('<section class="stat-section" id="faq"')).matchAll(/<h3>([^<]+)<\/h3><p>([\s\S]*?)<\/p>/g)];
+  assert.equal(faq.mainEntity.length, 4);
+  assert.deepEqual(faq.mainEntity.map((q: { name: string }) => q.name), visible.map((m) => m[1]));
+  const text = (h: string) => h.replace(/<[^>]+>/g, '').replace(/&rarr;/g, '→').replace(/&rsquo;/g, '’').replace(/&amp;/g, '&');
+  faq.mainEntity.forEach((q: { acceptedAnswer: { text: string } }, i: number) => assert.equal(q.acceptedAnswer.text, text(visible[i][2])));
+  assert.match(html, /<a href="\/docs\/multi-provider-fallback\/">/);
+  // The Dataset is still the page's main entity, with its download.
+  const dataset = graph.find((node: { '@type': string }) => node['@type'] === 'Dataset');
+  assert.equal(dataset['@id'], 'https://threebot.dev/stats/#data');
+  assert.equal(dataset.distribution.contentUrl, 'https://threebot.dev/stats/data.json');
 });
 
 test('/stats/ is the approved page: nav, header, three sections, 14 days and Area by default, and no swk.tools', () => {

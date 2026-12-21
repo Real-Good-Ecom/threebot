@@ -140,9 +140,13 @@ class ChatDraft {
     const data = useApp.getState().threadData[threadId];
     if (!data || data.stale) return false;
 
-    const pending = Object.values(data.items).flatMap((item) => {
+    const items = Object.values(data.items);
+    const claimed = new Set(items.flatMap((item) =>
+      typeof item.requestId === "string" && item.requestId && data.requests[item.requestId] ? [item.requestId] : [],
+    ));
+    const pending = items.flatMap((item) => {
       if (item.type !== "user_input_request") return [];
-      const request = findRequest(data.requests, item.requestId);
+      const request = findRequest(data.requests, item.requestId, { item, claimed });
       return requestStatus(item, request) === "pending" ? [{ item, request }] : [];
     });
     if (pending.length !== 1) return false;

@@ -25,6 +25,31 @@ test("the newest recognizable item wins, including attachments, questions and Bo
   assert.equal(latestPreview({ visibleTurnItems: [{ item: message(1, "assistant_message", { text: "wrapped" }) }] })!.text, "wrapped");
 });
 
+test("#555: a send to this same thread never previews as messaging another Bot", () => {
+  const self = "mcp:launch:d698d6";
+  // Career's chat runs on this gateway: elsewhere, the same id is another machine's thread.
+  const names = (id: string, environmentId: string) => id === self && environmentId === "local" ? "Career" : null;
+  const send = (input: Record<string, unknown>, extra: Partial<TurnItem> = {}) =>
+    message(2, "dynamic_tool", { status: "completed", toolName: "mcp__t3__t3_thread_send", input: JSON.stringify({ message: "Start the search", ...input }), ...extra });
+  const earlier = message(1, "assistant_message", { text: "On it" });
+  // By the item's own thread, or the thread the preview is for.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self }, { threadId: self })] }, names)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self })] }, names, self)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "local" })] }, names, self)!.text, "On it");
+  // The same id on another machine is another thread, never Career.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, "env-gw")!.text, "Messaged another thread: Start the search");
+  // Until the gateway knows its own id, that same send may be to itself: never called "another thread".
+  const seen: { unsure?: boolean } = {};
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, null, seen)!.text, "On it");
+  assert.equal(seen.unsure, true);
+  // This machine by its environment id: the gateway's own, or the remote machine the projection came from.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })] }, names, self, "env-gw")!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "Messaged Career: Start the search", "from a remote thread, the gateway's Career is another Bot");
+  // Another Bot's thread still previews as a Bot send.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: "peer" }, { threadId: self })] }, (id) => id === "peer" ? "Peer" : null)!.text, "Messaged Peer: Start the search");
+});
+
 test("only the newest run's scheduledTaskId is routine evidence; an older routine message is not", () => {
   const projection = {
     turnItems: [message(3, "assistant_message", { text: "Manual reply" })],
@@ -57,6 +82,45 @@ test("any conversation's preview says whether it holds work delegated to another
   assert.equal(latestPreview({ ...manual, subagents: [{ status: "running" }] })!.remoteWork, undefined, "a native subagent is not a delegation");
   const at = "2026-10-30T11:00:00.000Z";
   assert.deepEqual(latestPreview({ ...manual, subagents: [{ status: "failed", completedAt: at, remoteChild: {} }] })!.remoteWork, { kind: "done", at });
+});
+
+test("#555: previews keep the gateway's last confirmed id through a failed probe, and retry until it has one", async () => {
+  const self = "mcp:launch:d698d6";
+  let probe: string | null = null;
+  let reads = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === self && environmentId === "local" ? "Career" : null,
+    localEnvironmentId: async () => { if (probe === "fail") throw new Error("down"); return probe; },
+    projection: async () => {
+      reads++;
+      return { turnItems: [
+        message(1, "assistant_message", { text: "On it" }),
+        message(2, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: self, environmentId: "env-gw", message: "Again" }) }),
+      ] };
+    },
+  });
+  // The gateway hasn't named itself yet: the send may be to itself, so it is never called "another thread";
+  // the item before it stands in, and the preview is recomputed next time.
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it");
+  probe = "env-gw";
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it", "recomputed at the same stamp once the gateway named itself");
+  assert.equal(reads, 2);
+  // A send to a peer that names this gateway by id, before it has named itself: retried until the name is known.
+  const peerThread = "mcp:launch:peer";
+  let peerProbe: string | null = null;
+  const peerPreviews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === peerThread && environmentId === "local" ? "Scout" : null,
+    localEnvironmentId: async () => peerProbe,
+    projection: async () => ({ turnItems: [message(1, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: peerThread, environmentId: "env-gw", message: "Hi" }) })] }),
+  });
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged another thread: Hi");
+  peerProbe = "env-gw";
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged Scout: Hi", "the same stamp resolves to the peer once the gateway named itself");
+  // A later failed probe keeps the id it confirmed.
+  probe = "fail";
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal(reads, 3, "a settled preview isn't recomputed");
 });
 
 test("previews reload only moved threads and never pass an older stamp off as a fresh notification body", async () => {

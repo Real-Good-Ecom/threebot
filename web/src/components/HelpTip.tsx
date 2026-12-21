@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { CircleHelp, ExternalLink } from "lucide-react";
-import { HELP, type HelpTopicId } from "../lib/remoteSetup";
+import { HELP, type HelpTopicId } from "../lib/helpTopics";
 
 const GAP = 6;
 const MARGIN = 8;

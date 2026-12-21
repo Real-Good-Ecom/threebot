@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
+import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, Keyboard, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
 import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
@@ -9,7 +9,7 @@ import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { copyText, t3, threadKey } from "../lib/t3";
 import { executorApi, type ExecutorApp } from "../lib/executor";
-import { cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
+import { APPLE, cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import { chatModelFrom, isRoutineRunning, testRoutine } from "../lib/routines";
 import { applyModelPreferences } from "../lib/modelPicker";
@@ -39,7 +39,6 @@ const FILTER_LABEL_KEY: Record<Filter, MessageKey> = {
 };
 const MIN_MESSAGE_QUERY = 2;
 const CURATED = 5;
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 
 type MessageMatch = { threadId: string; projectId: string; snippet: string; messageId?: string };
 type Action = { kind: "action"; key: string; group: "bot" | "app" | "routine"; title: string; detail: string; icon: ComponentType<{ size?: number }>; keywords?: string; shortcut?: string; count?: number; confirm?: boolean; quick?: boolean; run: () => void };
@@ -223,6 +222,7 @@ export function SearchDialog() {
     add("new-bot", { title: t("nav.newBot"), detail: t("nav.createBotDetail"), icon: Plus, shortcut: "mod+n", keywords: "create add", quick: true, run: () => openDialog("new-bot") });
     add("templates", { title: t("nav.templates"), detail: t("nav.newBot"), icon: Sparkles, keywords: "create", run: () => openDialog("templates") });
     add("new-room", { title: t("nav.newRoom"), detail: t("nav.newRoomDetail"), icon: Users, keywords: "create add group", run: () => openDialog({ kind: "room" }) });
+    add("shortcuts", { title: t("settings.general.keyboardShortcuts"), detail: t("settings.pane.general"), icon: Keyboard, shortcut: "mod+/", keywords: "keyboard shortcuts hotkeys keybindings help", run: () => openDialog("shortcuts") });
     add("settings", { title: t("nav.commandPalette.actionOpenSettings"), detail: t("settings.title"), icon: Settings, shortcut: "mod+,", keywords: "preferences options", quick: true, run: () => openDialog("settings") });
     add("vault", { title: t("nav.commandPalette.actionOpenVault"), detail: "Settings · Logins and contact info", icon: Vault, keywords: "passwords logins secrets", run: () => useApp.setState({ dialog: "settings", settingsPane: "vault" }) });
     add("apps", { title: t("nav.apps"), detail: t("nav.appsDesc"), icon: LayoutGrid, keywords: "integrations connect connectors mcp servers executor plugins", run: openApps });

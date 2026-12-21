@@ -2,20 +2,18 @@ import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
 import { botMainThreadKey, botScopedKey } from "../lib/botThreads";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
-import { loadLegacyValidator } from "../lib/objectAvatars";
-import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { modelSelectionsEqual, type BotModelSyncEntry, type BotModelWriteResult } from "../lib/botModel";
 import { isTimeoutError } from "../../../shared/t3-features.mts";
-import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
-import { reportedRoutineRunStatus } from "../../../shared/routine-status.mts";
+import { loadRoutineAlerts } from "../lib/routineAlerts";
+import { loadToolActivity } from "../lib/toolActivity";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
 import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
-import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
-import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
+import type { Bot, Machine, ModelSelection, ProjectShell, ScheduledTask, Settings, ThreadPreview, ThreadShell } from "../lib/types";
+import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, type BotStatus, type State } from "./context";
 import { signedOut } from "./authSlice";
-import { forgetThreadCopy, interrupt, sendMessage, threadArrives } from "./threadsSlice";
+import { forgetThreadCopy } from "./threadsSlice";
 import { select } from "./uiSlice";
 
 // ---------- routine alerts & runs ----------
@@ -23,86 +21,6 @@ import { select } from "./uiSlice";
 export async function refreshRoutineAlerts(): Promise<void> {
   const routineAlerts = await loadRoutineAlerts().catch(() => null);
   if (routineAlerts) set({ routineAlerts });
-}
-
-/** Writes one routine's record and keeps the store in step with what the gateway stored. */
-export async function updateRoutineAlerts(taskId: string, patch: { bot?: string | null; alerts?: Partial<Record<"finished" | "failed" | "waiting", boolean>> }): Promise<RoutineRecord> {
-  const task = await saveRoutineAlerts(taskId, patch);
-  set((s) => ({ routineAlerts: { ...s.routineAlerts, [taskId]: task } }));
-  return task;
-}
-
-const routineRunReads = new Map<string, Promise<void>>();
-/** A request that started later owns the result: an older answer arriving late never wins. */
-const routineRunSequences = new Map<string, number>();
-const ACTIVE_ROUTINE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-let routineRunSequence = 0;
-/** Newest observed run per routine, from the gateway's persisted refs; no T3 projection is opened. */
-export async function refreshRoutineRuns(taskIds: string[]): Promise<void> {
-  const ids = [...new Set(taskIds)].filter((id) => /^[\w:%.-]{1,600}$/.test(id)).sort();
-  if (!ids.length) return;
-  const state = get();
-  const localId = state.machines?.find((machine) => machine.local)?.environmentId;
-  const localTaskOf = (tasks: ScheduledTask[], id: string) => tasks.find((entry) => entry.id === id && isLocalRoutineTask(entry, localId));
-  // This gateway only knows its own T3. Another machine's routine, whose id may even match a local
-  // one, would be answered with that other machine's runs, so it is never asked here.
-  const localIds = ids.filter((id) => Boolean(localTaskOf(state.tasks, id)) || !state.tasks.some((entry) => entry.id === id));
-  if (!localIds.length) return;
-  const generation = localIds.map((id) => {
-    const task = localTaskOf(state.tasks, id);
-    return `${id}:${task?.lastRunAt ?? ""}:${task ? reportedRoutineRunStatus(task) ?? "" : ""}`;
-  }).join("|");
-  const key = `${generation}|${localIds.join("|")}`;
-  const pending = routineRunReads.get(key);
-  if (pending) return pending;
-  const sequence = ++routineRunSequence;
-  let read!: Promise<void>;
-  const chunks: string[][] = [];
-  for (let index = 0; index < localIds.length; index += 20) chunks.push(localIds.slice(index, index + 20));
-  read = Promise.all(chunks.map((chunk) => loadRoutineRuns(chunk)))
-    .then((results) => set((current) => {
-      const routineRuns = { ...current.routineRuns };
-      const routineRunsStale = { ...current.routineRunsStale };
-      const returned = Object.assign({}, ...results) as Record<string, RoutineRunRef>;
-      for (const id of localIds) {
-        if ((routineRunSequences.get(id) ?? 0) > sequence) continue;
-        routineRunSequences.set(id, sequence);
-        const run = returned[id];
-        const task = localTaskOf(current.tasks, id);
-        const lastRunAt = task?.lastRunAt;
-        const since = lastRunAt ? Date.parse(lastRunAt) - 5_000 : null;
-        const known = routineRuns[id];
-        const reported = task ? reportedRoutineRunStatus(task) : null;
-        // Any terminal reported routine status (succeeded or failed, including when T3 omits
-        // lastRunInProgress after completion) keeps a lagging active execution ref stale so
-        // Details retries until the ledger records a terminal outcome.
-        const expectsTerminal = reported === "succeeded" || reported === "failed";
-        if (run && (since === null || Date.parse(run.at) >= since)) {
-          // The whole ref is replaced at once, including the failure count: same instant is still a
-          // different observation when the run, its outcome or its streak changed.
-          if (!known || run.at > known.at || (run.at === known.at && (run.runId !== known.runId || run.status !== known.status || run.consecutiveFailures !== known.consecutiveFailures))) routineRuns[id] = run;
-          const effective = routineRuns[id] ?? run;
-          if (expectsTerminal && ACTIVE_ROUTINE_RUN_STATUSES.has(effective.status)) {
-            routineRunsStale[id] = true;
-          } else {
-            delete routineRunsStale[id];
-          }
-        } else if (known) {
-          routineRunsStale[id] = true;
-        }
-      }
-      return { routineRuns, routineRunsStale };
-    }))
-    .catch(() => {
-      set((current) => {
-        const routineRunsStale = { ...current.routineRunsStale };
-        for (const id of localIds) if ((routineRunSequences.get(id) ?? 0) <= sequence) routineRunsStale[id] = true;
-        return { routineRunsStale };
-      });
-    })
-    .finally(() => { if (routineRunReads.get(key) === read) routineRunReads.delete(key); });
-  routineRunReads.set(key, read);
-  return read;
 }
 
 export async function refreshBots() {
@@ -654,107 +572,6 @@ export function dismissBotModelSync(slug: string) {
   setBotModelSync(botKey, entry.busy ? { ...entry, partial: null } : null);
 }
 
-// ---------- avatar drawing & model helpers ----------
-export function avatarDrawingModel(bot: Bot, s = get()) {
-  const own = mainThread(bot, s)?.modelSelection ?? botProject(bot, s)?.defaultModelSelection ?? defaultModel(s);
-  return drawingModel(s.providers, s.settings?.avatarDrawingModel, own ?? null);
-}
-
-export async function startAvatarDrawing(bot: Bot, description: string, options = DRAWING_OPTIONS) {
-  const main = mainThread(bot);
-  if (!get().runtimeFeatures.sideChats || !bot.projectId || (main?.archivedAt || main?.lineage.relationshipToParent === "subagent")) {
-    throw new Error("Drawing needs a newer T3 Code, with side chats.");
-  }
-  const model = avatarDrawingModel(bot);
-  if (!model) throw new Error("No model is available to draw with.");
-  const { drawingsOf, DRAWING_JOB_TITLE } = await import("../lib/avatarDrawing");
-  await discardAvatarDrawing(drawingsOf(get().threads, bot));
-  const client = threadClient(botScopedKey(bot, bot.projectId));
-  const jobId = uuid();
-  const actor = { createdBy: "user", creationSource: "web" };
-  try {
-    await client.dispatch({ type: "thread.create", ...actor, threadId: jobId, projectId: bot.projectId, title: DRAWING_JOB_TITLE, modelSelection: model, runtimeMode: runtimeMode(), interactionMode: "default", branch: null, worktreePath: null }, { timeoutMs: 30_000 });
-    await client.dispatch({ type: "thread.archive", threadId: jobId });
-    const started = await Promise.allSettled(Array.from({ length: options }, async (_, index) => {
-      const targetThreadId = uuid();
-      const threadId = botScopedKey(bot, targetThreadId);
-      await client.dispatch({ type: "thread.fork", ...actor, sourceThreadId: jobId, targetThreadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: drawingTitle(description) }, { timeoutMs: 30_000 });
-      try {
-        if (!await threadArrives(threadId)) throw new Error("The drawing didn't reach this device. Try again.");
-        await sendMessage(bot.slug, drawingPrompt(description, index + 1, options), [], threadId);
-      } catch (error) {
-        await client.dispatch({ type: "thread.delete", threadId: targetThreadId }).catch(() => {});
-        throw error;
-      }
-      return threadId;
-    }));
-    const running = started.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-    if (!running.length) throw (started[0] as PromiseRejectedResult).reason;
-    superviseDrawing(running);
-  } catch (error) {
-    void client.dispatch({ type: "thread.delete", threadId: jobId }).catch(() => {});
-    throw error;
-  }
-}
-
-const drawingReads = new Map<string, Promise<DrawingOption>>();
-const drawingReadKey = (thread: ThreadShell) => `${thread.id}:${thread.latestRunId}:${thread.latestRunCompletedAt ?? ""}`;
-
-export function readDrawingOption(thread: ThreadShell): Promise<DrawingOption> {
-  const key = drawingReadKey(thread);
-  const known = drawingReads.get(key);
-  if (known) return known;
-  const read = threadClient(thread.id).call<{ turnItems: TurnItem[]; runs?: Run[] }>("orchestration.getThreadProjection", { threadId: threadTarget(thread.id).threadId })
-    .then(async (projection): Promise<DrawingOption> => {
-      const read = () => drawingResult(thread, projection.turnItems ?? [], projection.runs ?? []);
-      let option = read();
-      // A drawing only the 0.2 renderer accepts needs its validator first.
-      if (option.status !== "ready") { await loadLegacyValidator(); option = read(); }
-      const { retry, ...result } = option;
-      if (retry === undefined) return result;
-      const bot = Object.values(get().bots).find((candidate) => candidate.projectId === thread.projectId && threadTarget(botScopedKey(candidate, thread.projectId)).environmentId === threadTarget(thread.id).environmentId);
-      if (!bot) return { status: "failed", thread, error: retry };
-      await sendMessage(bot.slug, fixPrompt(retry), [], thread.id);
-      return result;
-    })
-    .catch((): DrawingOption => { drawingReads.delete(key); return { status: "failed", thread, error: "Couldn't read the drawing. Try again." }; });
-  drawingReads.set(key, read);
-  return read;
-}
-
-function superviseDrawing(threadIds: string[]) {
-  const settled = new Set<string>();
-  const seen = new Set<string>();
-  const check = (state: State) => {
-    for (const id of threadIds) {
-      const thread = state.threads[id];
-      if (!thread) { settled.add(id); continue; }
-      if (settled.has(id) || !(thread.status === "running" || thread.status === "starting" || thread.status === "queued" || thread.status === "preparing")) {
-        const key = drawingReadKey(thread);
-        if (!seen.has(key)) {
-          seen.add(key);
-          void readDrawingOption(thread).then((option) => { if (option.status !== "fixing") settled.add(id); });
-        }
-      }
-    }
-    if (threadIds.every((id) => settled.has(id))) { clearTimeout(timer); stop(); }
-  };
-  const stop = useApp.subscribe(check);
-  const timer = setTimeout(stop, 10 * 60_000);
-}
-
-export async function discardAvatarDrawing(options: ThreadShell[]) {
-  const mains = new Set(Object.values(get().bots).map(botMainThreadKey));
-  const jobs = new Set(options.map((thread) => thread.lineage.parentThreadId).filter((id): id is string => !!id && !mains.has(id)));
-  await Promise.all(options.map(async (thread) => {
-    if (get().threads[thread.id]?.activeRunId) await interrupt(thread.id).catch(() => {});
-    await dispatchThread({ type: "thread.delete", threadId: thread.id });
-  }));
-  for (const job of jobs) await dispatchThread({ type: "thread.delete", threadId: job }).catch(() => {});
-  const gone = new Set(options.map((thread) => thread.id));
-  set((s) => ({ threads: Object.fromEntries(Object.entries(s.threads).filter(([id]) => !gone.has(id))) }));
-}
-
 export async function saveFallbackModel(selection: ModelSelection | null) {
   const settings = await t3.call("server.updateSettings", { patch: { fallbackModelSelection: selection } });
   set({ fallbackModel: settings?.fallbackModelSelection ?? null });
@@ -802,6 +619,7 @@ export function ensureBotSection(name: string) {
 }
 
 async function persistSettings(patch: Partial<Settings>) {
+  if (patch.showToolActivity === true) void loadToolActivity().catch(() => {});
   let next: Settings;
   const executorBefore = get().settings?.beta?.executor === true;
   try { next = await api.saveSettings(patch); }
@@ -811,6 +629,7 @@ async function persistSettings(patch: Partial<Settings>) {
     throw error;
   }
   set({ settings: next, settingsConfirmed: true });
+  if (next.showToolActivity === true) void loadToolActivity().catch(() => {});
   // Settings → Labs → Executor decides whether the gateway hands out Executor's address (chat Connect cards, app approval).
   if ((next.beta?.executor === true) !== executorBefore) void api.config().then((config) => set({ executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true }), () => {});
   if ("autoReview" in patch) {

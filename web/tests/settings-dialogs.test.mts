@@ -394,6 +394,9 @@ test("Machines → This computer and Updates report metadata and retry a genuine
   assert.match(document.body.textContent, /Test computer/); assert.doesNotMatch(document.body.textContent, /T3 Code 1.2.3/, "T3 Code's version shows once, under Updates");
   await click(button("Access & system"));
   await click(button("Updates", document.querySelector("nav"))); assert.match(document.body.textContent, /Server 1.2.3 · protocol 2/);
+  // The channel comes with GET /api/system; the gateway has no GET /api/updates/channel to ask.
+  assert.ok(requests.some((r) => r.url.startsWith("/api/system")));
+  assert.ok(!requests.some((r) => r.url.startsWith("/api/updates/channel") && (r.method ?? "GET") === "GET"));
 });
 
 test("Vault retries, exposes supported types and saves a nested contact", async () => {

@@ -242,9 +242,9 @@ export function evaluateDoctor(f: DoctorFacts): DoctorCheck[] {
     }
   }
 
-  // 7. MCP bridge (Antigravity and Pi reach Bot tools through it).
+  // 7. MCP bridge (Antigravity on older T3 / standalone CLI reaches Bot tools through it).
   {
-    const antigravity = f.bridge.antigravity === null ? "" : f.bridge.antigravity ? "; in Antigravity's global config" : "; not in Antigravity's global config (the gateway adds it to T3's Antigravity profiles itself)";
+    const antigravity = f.bridge.antigravity === null ? "" : f.bridge.antigravity ? "; in Antigravity's global config" : "; not in Antigravity's global config (T3 Code injects Bot tools directly when supported; older T3 uses the bridge automatically)";
     checks.push(f.bridge.exists
       ? { id: "bridge", title: "MCP bridge", status: "ok", summary: `${f.bridge.path}${antigravity}` }
       : { id: "bridge", title: "MCP bridge", status: "fail", summary: `Missing: ${f.bridge.path}`, fix: ["threebot update   # reinstall the current release"] });

@@ -29,7 +29,7 @@ gateway, Bots and frontend as the browser. Native parts are kept to what the web
 - **Notifications**: native APNs push when the gateway has an APNs key (see
   [Push notifications](#push-notifications)). Otherwise Settings points to the Home Screen web app.
 
-Version 0.1.62, default bundle ID `dev.threebot.mobile` (set your own in `Config/Local.xcconfig`),
+Version 0.1.63, default bundle ID `dev.threebot.mobile` (set your own in `Config/Local.xcconfig`),
 iPhone, iOS 17 or later.
 
 ## Layout

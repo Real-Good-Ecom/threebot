@@ -339,12 +339,13 @@ test("a report from another machine signs its pictures there and resolves no pat
   assert.equal(opened, null);
 });
 
-test("on a Windows host, an absolute picture inside the workspace draws through media-file", async () => {
-  // workspaceLinkPath only resolves POSIX workspace roots, so a Windows workspace's absolute picture is
-  // read live by path (no message snapshot), as T3 Code reads it.
-  await render(message("![Chart](C:\\Users\\me\\bot\\charts\\weekly.png)", { workspaceRoot: "C:\\Users\\me\\bot", itemId: "reply-1" }));
-  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "C:\\Users\\me\\bot\\charts\\weekly.png" }]);
-  assert.ok(buttonByLabel("Open image: Chart"));
+test("on a Windows host, a picture inside the workspace keeps its message snapshot; one outside it signs live", async () => {
+  snapshotResponse = () => new Response(JSON.stringify({ snapshot: { id: "s1", name: "weekly.png", size: 3, mimeType: "image/png", sha256: "x", url: "/api/file-snapshots/s1" } }), { status: 200 });
+  const workspaceRoot = "C:\\Users\\me\\bot";
+  await render(message("![Chart](C:\\Users\\me\\bot\\charts\\weekly.png) and ![Sibling](C:\\Users\\me\\bot2\\charts\\weekly.png)", { workspaceRoot, itemId: "reply-1" }));
+  assert.deepEqual(fetches.filter((entry) => entry.url === "/api/file-snapshots").map((entry) => entry.body), [{ workspaceRoot, threadId: "main", itemId: "reply-1", path: "charts/weekly.png" }]);
+  assert.equal(buttonByLabel("Open image: Chart").querySelector("img").getAttribute("src"), "/api/file-snapshots/s1");
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "C:\\Users\\me\\bot2\\charts\\weekly.png" }], "a sibling folder is not the workspace");
 });
 
 test("a report from a machine reached only through T3's link shows its pictures as alt text", async () => {

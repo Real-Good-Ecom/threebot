@@ -292,6 +292,10 @@ let localEnvironmentId: string | null = null;
 export function setLocalEnvironment(environmentId: string | null | undefined) {
   localEnvironmentId = environmentId || null;
 }
+/** The last id this machine's T3 confirmed, kept when a later probe fails and the machines list says "local". */
+export function localEnvironment(): string | null {
+  return localEnvironmentId;
+}
 export function threadKey({ threadId, environmentId }: ThreadTarget) {
   return environmentId && environmentId !== localEnvironmentId ? `environment:${encodeURIComponent(environmentId)}:${encodeURIComponent(threadId)}` : threadId;
 }

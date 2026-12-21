@@ -13,6 +13,48 @@ export function loadToken(path: string): string {
   return readFileSync(path, "utf8").trim();
 }
 
+/** A connection that refused to carry credentials because it reaches the wrong T3 Code environment, or none (verified-t3-connection.mts). */
+export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheckFailure");
+
+export type EnvironmentCheckError = Error & { status: number };
+
+export const unavailableError = (cause?: unknown): EnvironmentCheckError => Object.assign(
+  new Error("This profile's T3 Code environment is unavailable", cause !== undefined ? { cause } : undefined),
+  { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+export const differentEnvironmentError = (): EnvironmentCheckError => Object.assign(
+  new Error("This address now points to a different T3 Code environment"),
+  { status: 409, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+
+/** Minimal structural shape for an undici Dispatcher so t3rpc.mts stays free of external runtime imports. */
+export type T3Dispatcher = { close?: () => Promise<void> };
+
+/**
+ * Symbol attached to a verified undici dispatcher (verified-t3-connection.mts) to create a single-attempt
+ * dispatcher scoped to one WebSocket handshake, so its verification failure is delivered only to that
+ * socket and can never bleed into concurrent requests sharing the dispatcher.
+ */
+export const SCOPED_VERIFIED_DISPATCHER = Symbol.for("threebot.scopedVerifiedDispatcher");
+
+export type ScopedVerifiedDispatcherFactory = (onFailure: (error: EnvironmentCheckError) => void) => T3Dispatcher;
+
+/** Reads Node/undici's active global dispatcher without importing `undici` at runtime (check:t3 runs with no server/node_modules). */
+function activeGlobalDispatcher(): unknown {
+  const g = globalThis as Record<symbol, unknown>;
+  return g[Symbol.for("undici.globalDispatcher.2")] ?? g[Symbol.for("undici.globalDispatcher.1")];
+}
+
+/** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
+export function environmentCheckFailure(error: unknown): EnvironmentCheckError | undefined {
+  let current = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 5; depth++) {
+    if ((current as Record<symbol, unknown>)[ENVIRONMENT_CHECK_FAILURE]) return current as EnvironmentCheckError;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 // Node's built-in WebSocket closes with 1006 on a compressed message that inflates past 4 MiB, and one shell
 // snapshot of a busy T3 is larger. With `frameParts` in the socket URL, T3 sends a long text message as parts of
 // at most 48 KiB: every part but the last starts with a record separator, which no JSON message does, and the
@@ -168,6 +210,8 @@ export class T3Client {
   declare token: string;
   declare clientLabel: string;
   declare beforeRequest?: () => Promise<unknown>;
+  /** Carries this client's HTTP requests and its socket (see verified-t3-connection.mts); the global one when unset. */
+  declare dispatcher?: T3Dispatcher;
   /** When set, connect, `http` and `call` give up after this many milliseconds instead of waiting forever. */
   declare timeoutMs?: number;
   declare nextId: number;
@@ -180,11 +224,12 @@ export class T3Client {
   /** The most characters (text) or bytes (binary) one message may have before the socket is dropped. */
   declare maxMessageChars: number;
 
-  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; timeoutMs?: number; maxMessageChars?: number }) {
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: T3Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
     this.beforeRequest = beforeRequest;
+    this.dispatcher = dispatcher;
     this.timeoutMs = timeoutMs;
     this.maxMessageChars = maxMessageChars;
     this.nextId = 1;
@@ -209,12 +254,19 @@ export class T3Client {
 
   async http(path: string, init: RequestInit = {}): Promise<RpcValue> {
     if (this.beforeRequest) await this.beforeRequest();
-    const res = await fetch(this.#url(path), {
-      ...init,
-      ...(this.beforeRequest ? { redirect: "error" } : {}),
-      ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
-      headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.#url(path), {
+        ...init,
+        ...(this.beforeRequest ? { redirect: "error" } : {}),
+        ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
+        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
+        headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
+      } as RequestInit);
+    } catch (error) {
+      // A connection that failed its environment check says why (409 or 503) under fetch's generic failure.
+      throw environmentCheckFailure(error) ?? error;
+    }
     const text = await res.text();
     let body: RpcValue;
     try { body = JSON.parse(text); } catch { body = text; }
@@ -232,20 +284,45 @@ export class T3Client {
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
     url.searchParams.set(FRAME_PARTS_QUERY_PARAM, "1");
-    this.ws = new WebSocket(url);
+    // Node 22/24's undici WebSocket discards connector errors on ErrorEvent. When using a verified
+    // dispatcher (explicit or global), spin up a single-connection scoped dispatcher for this WebSocket
+    // handshake so its refusal reaches only this socket and never bleeds into concurrent connections.
+    let verifiedFailure: EnvironmentCheckError | undefined;
+    const baseDispatcher = this.dispatcher ?? activeGlobalDispatcher();
+    const scopedFactory = baseDispatcher && typeof baseDispatcher === "object"
+      ? (baseDispatcher as unknown as Record<symbol, ScopedVerifiedDispatcherFactory | undefined>)[SCOPED_VERIFIED_DISPATCHER]
+      : undefined;
+    const scopedDispatcher = scopedFactory?.((err) => {
+      if (!verifiedFailure || err.status === 409) verifiedFailure = err;
+    });
+    const wsDispatcher = scopedDispatcher ?? this.dispatcher;
+    this.ws = wsDispatcher
+      // Node's WebSocket takes undici's init object, which DOM's typings don't describe.
+      ? new WebSocket(url, { dispatcher: wsDispatcher } as unknown as string[])
+      : new WebSocket(url);
     // Binary frames as ArrayBuffer, which can be read synchronously; a Blob cannot.
     this.ws.binaryType = "arraybuffer";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let opened = false;
     await new Promise((resolve, reject) => {
-      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("open", () => { opened = true; resolve(undefined); }, { once: true });
       // A refused or failed upgrade gives an ErrorEvent with an empty TypeError: name it, so callers can tell a T3
-      // that isn't up yet (transient, nothing sent) from a real error.
+      // that isn't up yet (transient, nothing sent) from a real error. Preserve a verified-connection refusal (409/503).
       this.ws.addEventListener("error", (e) => {
-        const detail = sanitizeSocketDetail(((e as ErrorEvent).error as Error | undefined)?.message || (e as ErrorEvent).message || "");
+        const underlying = (e as ErrorEvent).error;
+        const envFailure = environmentCheckFailure(underlying) ?? verifiedFailure;
+        if (envFailure) return reject(envFailure);
+        const detail = sanitizeSocketDetail((underlying as Error | undefined)?.message || (e as ErrorEvent).message || "");
         reject(Object.assign(new Error(`T3 socket failed to open${detail ? `: ${detail}` : ""}`), { name: "T3SocketError", code: "ECONNREFUSED" }));
       }, { once: true });
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
-    }).finally(() => clearTimeout(timer));
+    }).finally(() => {
+      clearTimeout(timer);
+      if (scopedDispatcher) {
+        if (opened) this.ws.addEventListener("close", () => { void scopedDispatcher.close?.().catch(() => {}); }, { once: true });
+        else void scopedDispatcher.close?.().catch(() => {});
+      }
+    });
     const ws = this.ws;
     const frames = this.frames = createFramePartJoiner(this.maxMessageChars);
     ws.addEventListener("message", (ev) => this.#onFrame(ws, frames, ev.data));

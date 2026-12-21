@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { connect } from "node:net";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,9 +21,14 @@ import {
   type GateTestThread,
 } from "./routes/routine-gate-test.mts";
 
-async function folder(t: TestContext): Promise<string> {
+async function folder(t: TestContext, beforeRemove: (() => Promise<void>)[] = []): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "routine-gate-test-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  // Node runs t.after hooks in registration order, so process cleanups run here before the folder
+  // (which holds the pid file and, on POSIX, the liveness socket) is removed.
+  t.after(async () => {
+    for (const cleanup of beforeRemove) await cleanup();
+    await rm(directory, { recursive: true, force: true });
+  });
   return directory;
 }
 
@@ -32,7 +39,57 @@ async function nodeScript(directory: string, name: string, source: string) {
   return `"${process.execPath}" "${file}"`;
 }
 
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/**
+ * A long-running Node script that proves it is still running by answering on its own named pipe (a Unix
+ * socket on POSIX). A pid can't prove that: Windows hands a freed pid to the next process within moments,
+ * so polling `process.kill(pid, 0)` can see the process die and then find a stranger "alive" under its
+ * pid (and a cleanup that kills by pid would kill that stranger). The pipe goes with the process.
+ */
+async function lingeringProcess(directory: string, name: string) {
+  const endpoint = process.platform === "win32"
+    ? `\\\\.\\pipe\\threebot-gate-test-${process.pid}-${randomUUID()}`
+    : path.join(directory, `${name}.sock`);
+  const pidFile = path.join(directory, `${name}.pid`);
+  const file = path.join(directory, `${name}.cjs`);
+  // The pid is written once the pipe listens, so a test that has read it can trust what the pipe says.
+  // Sending "STOP" over the pipe tells this specific process to exit without ever looking up a recyclable pid.
+  await writeFile(file, `const fs = require("node:fs");
+const server = require("node:net").createServer((socket) => {
+  socket.on("data", (chunk) => {
+    if (String(chunk).includes("STOP")) { server.close(); process.exit(0); }
+  });
+});
+server.listen(${JSON.stringify(endpoint)}, () => fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)));
+setInterval(() => {}, 1000);`);
+  /** Whether this very process still runs. A probe that hangs counts as running. */
+  const running = () => new Promise<boolean>((resolve) => {
+    const socket = connect(endpoint);
+    socket.setTimeout(2_000, () => { socket.destroy(); resolve(true); });
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => resolve(false));
+  });
+  const pid = async () => Number(await readFile(pidFile, "utf8"));
+  /** Waits up to `timeoutMs` for the process to be gone; true once it is. */
+  const gone = async (timeoutMs: number) => {
+    const deadline = Date.now() + timeoutMs;
+    while (await running()) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return true;
+  };
+  /** Test cleanup: stops this specific process over its own pipe, never via a recyclable pid. */
+  const cleanup = async () => {
+    await new Promise<void>((resolve) => {
+      const socket = connect(endpoint);
+      socket.setTimeout(1_000, () => { socket.destroy(); resolve(); });
+      socket.once("connect", () => { socket.end("STOP", () => resolve()); });
+      socket.once("error", () => resolve());
+    });
+    await gone(2_000);
+  };
+  return { file, command: `"${process.execPath}" "${file}"`, pid, running, gone, cleanup };
+}
 
 // ---------- the Markdown warning ----------
 
@@ -244,48 +301,92 @@ test("killGateTree on Windows uses taskkill /T while the shell lives and sweeps 
   assert.equal(runs.length, 3);
   assert.equal(runs[2].command, "powershell.exe");
 
-  killGateTree({ pid: 654, shellExited: true, startedAt: started }, { platform: "win32", run });
+  const exited = new Date("2026-12-18T12:00:01.000Z");
+  killGateTree({ pid: 654, shellExited: true, startedAt: started, exitedAt: exited }, { platform: "win32", run });
   const sweep = runs.at(-1)!;
   assert.equal(sweep.command, "powershell.exe");
   const command = sweep.args.at(-1)!;
   assert.match(command, /ParentProcessId=654/u);
+  assert.match(command, /ProcessId=654/u, "checks if a new process has already recycled the exited shell's pid");
   assert.match(command, /2026-12-18T12:00:00\.000Z/u, "only processes started since the test began");
+  assert.match(command, /2026-12-18T12:00:01\.001Z/u, "only processes started before the shell exited (+1ms rounding)");
   assert.match(command, /taskkill\.exe \/PID \$_\.ProcessId \/T \/F/u);
+
+  // If the shell exits while taskkill is running, the fallback must NOT call killPid on a potentially recycled PID
+  // and must bound the sweep using the live exit timestamp + recycled-PID check.
+  let shellHasExited = false;
+  let shellExitTime: Date | undefined;
+  const fallbackKills: number[] = [];
+  killGateTree(
+    { pid: 987, shellExited: false, startedAt: started, hasExited: () => shellHasExited, getExitedAt: () => shellExitTime },
+    { platform: "win32", run, killPid: (target) => { fallbackKills.push(target); } },
+  );
+  const taskkillRun = runs.at(-1)!;
+  shellHasExited = true;
+  shellExitTime = new Date("2026-12-18T12:00:02.000Z");
+  taskkillRun.helper.emit("exit", 128);
+  assert.deepEqual(fallbackKills, [], "does not call killPid after the shell already exited");
+  const racedSweep = runs.at(-1)!;
+  assert.equal(racedSweep.command, "powershell.exe");
+  const racedCmd = racedSweep.args.at(-1)!;
+  assert.match(racedCmd, /if\(\$true\)/u, "enables recycled-PID check when shell exited before fallback");
+  assert.match(racedCmd, /2026-12-18T12:00:02\.001Z/u, "bounds fallback sweep by live exit time");
+
+  // If the shell is still alive when taskkill fails, fallback kills it and defers the sweep until onExit supplies the exit time.
+  let notifyExit: ((at: Date) => void) | undefined;
+  const deferredKills: number[] = [];
+  const beforeDeferred = runs.length;
+  killGateTree(
+    {
+      pid: 777,
+      shellExited: false,
+      startedAt: started,
+      hasExited: () => false,
+      onExit: (cb) => { notifyExit = cb; },
+    },
+    { platform: "win32", run, killPid: (target) => { deferredKills.push(target); } },
+  );
+  runs[beforeDeferred].helper.emit("exit", 128);
+  assert.deepEqual(deferredKills, [777], "kills the live shell");
+  assert.equal(runs.length, beforeDeferred + 1, "waits for onExit before launching PowerShell sweep");
+  assert.ok(notifyExit, "registered onExit listener");
+  notifyExit(new Date("2026-12-18T12:00:03.000Z"));
+  assert.equal(runs.length, beforeDeferred + 2, "launches sweep once shell exit supplies its timestamp");
+  const deferredCmd = runs.at(-1)!.args.at(-1)!;
+  assert.match(deferredCmd, /if\(\$true\)/u, "deferred sweep enables recycled-PID check");
+  assert.match(deferredCmd, /2026-12-18T12:00:03\.001Z/u, "deferred sweep uses the exact exit timestamp");
 });
 
 test("a background child that outlives the shell is killed at the timeout", async (t) => {
-  const cwd = await folder(t);
-  const pidFile = path.join(cwd, "lingering.pid");
-  const lingering = path.join(cwd, "lingering.cjs");
-  await writeFile(lingering, `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
+  const lingering = await lingeringProcess(cwd, "lingering");
+  cleanups.push(lingering.cleanup);
   // The shell starts the child in the background and exits at once; the child keeps the output pipes.
   const script = process.platform === "win32"
-    ? `start /b "" "${process.execPath}" "${lingering}"`
-    : `"${process.execPath}" "${lingering}" &`;
+    ? `start /b "" "${process.execPath}" "${lingering.file}"`
+    : `"${process.execPath}" "${lingering.file}" &`;
   const started = Date.now();
   const result = await runGateTest({ script, cwd, timeoutMs: 2_000 });
   const elapsed = Date.now() - started;
-  const pid = Number(await readFile(pidFile, "utf8"));
-  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone, as it should be */ } });
-  assert.ok(pid > 0, "the background child started");
+  assert.ok(await lingering.pid() > 0, "the background child started");
   assert.equal(result.timedOut, true);
   assert.equal(result.wouldRun, false);
   // Finishes inside the real production grace window with extra headroom for slow Windows CI runners.
   assert.ok(elapsed < (process.platform === "win32" ? 12_000 : 4_500), `answered ${elapsed} ms after starting`);
   // On saturated Windows CI runners, cold-starting PowerShell for the detached orphan sweep can outlast
   // closeGraceMs; poll up to 30s on win32 (exiting immediately once the process is gone).
-  const killDeadline = Date.now() + (process.platform === "win32" ? 30_000 : 2_000);
-  while (alive(pid) && Date.now() < killDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(alive(pid), false, "the background child is gone");
+  assert.equal(await lingering.gone(process.platform === "win32" ? 30_000 : 2_000), true, "the background child is gone");
 });
 
 test("a timeout kills the whole process tree and would not run the Bot", async (t) => {
-  const cwd = await folder(t);
-  const pidFile = path.join(cwd, "grandchild.pid");
-  await nodeScript(cwd, "grandchild.cjs", `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
+  const grandchild = await lingeringProcess(cwd, "grandchild");
+  cleanups.push(grandchild.cleanup);
   const script = await nodeScript(cwd, "parent.cjs", `
     const { spawn } = require("node:child_process");
-    spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(path.join(cwd, "grandchild.cjs"))}], { stdio: "inherit" });
+    spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(grandchild.file)}], { stdio: "inherit" });
     setInterval(() => {}, 1000);
   `);
   const started = Date.now();
@@ -293,34 +394,32 @@ test("a timeout kills the whole process tree and would not run the Bot", async (
   assert.equal(result.timedOut, true);
   assert.equal(result.wouldRun, false);
   assert.ok(Date.now() - started < 10_000, "answers soon after the timeout");
-  const pid = Number(await readFile(pidFile, "utf8"));
-  assert.ok(pid > 0, "the grandchild started before the timeout");
+  assert.ok(await grandchild.pid() > 0, "the grandchild started before the timeout");
   // taskkill and process-group kills land within moments; poll briefly rather than race them.
-  for (let i = 0; i < 40 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(alive(pid), false, "no orphan is left running");
+  assert.equal(await grandchild.gone(process.platform === "win32" ? 10_000 : 2_000), true, "no orphan is left running");
 });
 
 test("an abort stops the script early and kills its tree", async (t) => {
-  const cwd = await folder(t);
-  const pidFile = path.join(cwd, "aborted.pid");
-  const script = await nodeScript(cwd, "slow.cjs", `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
+  const slow = await lingeringProcess(cwd, "slow");
+  cleanups.push(slow.cleanup);
   const stop = new AbortController();
   const started = Date.now();
-  const pending = runGateTest({ script, cwd, timeoutMs: 20_000, signal: stop.signal });
+  const pending = runGateTest({ script: slow.command, cwd, timeoutMs: 20_000, signal: stop.signal });
   let pid = 0;
   for (let i = 0; i < 100; i++) {
-    try { pid = Number(await readFile(pidFile, "utf8")); if (pid > 0) break; } catch { /* not written yet */ }
+    pid = await slow.pid().catch(() => 0);
+    if (pid > 0) break;
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
-  t.after(() => { if (pid > 0) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } });
   assert.ok(pid > 0, "the slow script started before abort");
   stop.abort();
   const result = await pending;
   assert.ok(Date.now() - started < 10_000, "stopped well before the timeout");
   assert.equal(result.timedOut, false);
   assert.equal(result.wouldRun, false);
-  for (let i = 0; i < 40 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(alive(pid), false, "the aborted script process is gone");
+  assert.equal(await slow.gone(process.platform === "win32" ? 10_000 : 2_000), true, "the aborted script process is gone");
 });
 
 test("a shell that can't start reports why and would not run", async (t) => {

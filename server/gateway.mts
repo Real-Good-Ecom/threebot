@@ -32,7 +32,7 @@ import { withFileLock } from "./file-lock.mts";
 import { writeInside } from "./fs-safe.mts";
 import { createGatewayAuth, isHttps } from "./gateway-auth.mts";
 import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.mts";
-import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
+import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, sendRequestError, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
 import { createShippedIssuesSource } from "./shipped-issues.mts";
@@ -48,7 +48,9 @@ import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
 import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
-import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
+import { createProfileT3Guard, isLocalProfileRequest, readProfileStartupToken } from "./profiles.mts";
+import { setGlobalDispatcher } from "undici";
+import { createVerifiedT3Agent, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 import { createProjects } from "./projects.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
 import { startProvisioner } from "./provisioner.mts";
@@ -156,11 +158,24 @@ function listenerFromParent() {
       process.send?.({ type: "threebot:listener!" });
       resolve(listener);
     };
-    const onGone = () => process.exit(0);
+    const onGone = () => exitSafelyOnDisconnect();
     process.on("message", onMessage);
     process.once("disconnect", onGone);
     process.send!({ type: "threebot:listener?" });
   });
+}
+
+function exitSafelyOnDisconnect() {
+  if (process.platform === "win32") {
+    // Let libuv finish closing the IPC channel before exiting; forcing process.exit()
+    // synchronously inside "disconnect" can abort the process on Windows. Keep the
+    // short timer ref'd during top-level startup so Node doesn't drain with an
+    // unsettled top-level await warning before process.exit(0) runs.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 100);
+    return;
+  }
+  process.exit(0);
 }
 
 const anyPort = process.env.THREEBOT_LISTENER === "parent"
@@ -173,7 +188,12 @@ if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
 
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
-let onProfileDisconnect: () => void = () => process.exit(0);
+let disconnectedEarly = false;
+let deferDisconnectExit = false;
+let onProfileDisconnect: () => void = () => {
+  disconnectedEarly = true;
+  if (!deferDisconnectExit) exitSafelyOnDisconnect();
+};
 if (secondaryProfile) {
   if (!process.connected) process.exit(0);
   process.once("disconnect", () => onProfileDisconnect());
@@ -183,13 +203,55 @@ const profileRootPort = secondaryProfile ? Number(process.env.THREEBOT_PROFILE_R
 const checkProfileT3 = secondaryProfile
   ? createProfileT3Guard(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
+// checkProfileT3 answers with a clear 409 or 503, but a check and the request after it are separate
+// connections. So in a profile's gateway every connection to its T3 Code, for fetch and Node's WebSocket
+// (the global dispatcher) and for the `ws` proxies (profileT3Agent), first proves on that same socket that
+// it reaches this profile's environment; its token never goes to a server that took the address since.
+const profileT3Agent = secondaryProfile
+  ? createVerifiedT3Agent(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+const profileT3Dispatcher = secondaryProfile
+  ? createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+if (profileT3Dispatcher) setGlobalDispatcher(profileT3Dispatcher);
 
 const executorConfig = executorConfiguration();
 cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bot`).replace(/\/$/, "");
 const tokenPath = process.env.T3_TOKEN_FILE
   ?? (existsSync(path.join(dataRoot, "t3-token")) ? path.join(dataRoot, "t3-token") : path.join(here, ".t3-token"));
 const setupTokenFile = process.env.T3_TOKEN_FILE ?? path.join(dataRoot, "t3-token");
-let localToken = (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+let localToken = secondaryProfile
+  ? (process.env.T3_TOKEN ?? "").trim()
+  : (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+if (secondaryProfile && !localToken) {
+  // Validate the profile's URL and environmentId against profiles.json under the store lock and read its
+  // matching token atomically, so a concurrent URL+token edit never starts a child with mismatched credentials.
+  // Defer disconnect exit until the lock's finally releases the marker and closes SQLite cleanly.
+  deferDisconnectExit = true;
+  let startupToken: string | null;
+  try {
+    startupToken = await readProfileStartupToken(
+      profileRoot,
+      profileRootPort,
+      profileId,
+      cfg.t3Url,
+      process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
+    );
+  } finally {
+    deferDisconnectExit = false;
+  }
+  if (disconnectedEarly || startupToken === null) {
+    anyPort?.close();
+    profileT3Agent?.destroy();
+    void profileT3Dispatcher?.destroy().catch(() => {});
+    if (disconnectedEarly) {
+      exitSafelyOnDisconnect();
+      await new Promise<never>(() => {});
+    }
+    process.exit(0);
+  }
+  localToken = startupToken;
+}
 
 const appDir = path.join(cfg.botsRoot, ".botapp");
 const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)].filter((file): file is string => Boolean(file));
@@ -231,7 +293,7 @@ const connectLocalT3 = createSharedT3Client(() => new T3Client({
 }));
 async function t3rpc() { requireLocalT3(); return connectLocalT3(); }
 const projectsClient = new T3Client({ baseUrl: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3 });
-const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; } };
+const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; }, ...(profileT3Agent ? { agent: profileT3Agent } : {}) };
 const environmentRouter = createEnvironmentRouter({ local: localTarget, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
   if (!environmentId || environmentId === localIdentity?.id) {
@@ -453,9 +515,14 @@ monitors.startTimers();
 
 const threadPreviews = createThreadPreviews({
   projection: botEnvs.previewProjection,
+  localEnvironmentId,
   nameFor: async () => {
-    const names = new Map((await botWorkspace.listBots()).map((bot) => [bot.mainThreadId, bot.name]));
-    return (threadId) => names.get(threadId) ?? null;
+    // By machine and thread: a bare thread id names a Bot only on the machine it runs on (#555). The id
+    // this machine last confirmed stands in while a probe fails.
+    const local = (await localEnvironmentId().catch(() => null)) ?? localIdentity?.id ?? null;
+    const machine = (env: string | null | undefined) => !env || env === "local" || env === local ? "local" : env;
+    const names = new Map((await botWorkspace.listBots()).map((bot) => [`${machine(bot.activeEnvironmentId ?? bot.environmentId)}\n${bot.mainThreadId}`, bot.name]));
+    return (threadId, environmentId) => names.get(`${machine(environmentId)}\n${threadId}`) ?? null;
   },
 });
 
@@ -598,7 +665,9 @@ const mcpRoutes = createMcpRoutes({
   events, send, readBody, requireJson,
 });
 const profileRoutes = createProfileRoutes({
-  profileId, secondaryProfile, profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
+  profileId, secondaryProfile,
+  profileEnvironmentId: secondaryProfile ? (process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "") : undefined,
+  profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
   t3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir, getLocalToken: () => localToken,
   getTailnetPort: () => auth.exposure.tailnetPort, profilesOn: settingsStore.profilesOn,
   profilesEnabled: async () => (await settingsStore.settingsOrDefaults()).beta.profiles,
@@ -767,7 +836,6 @@ const projectRoutes = createProjectRoutes({
 const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
-  freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
   sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText,
   teamMode: auth.teamMode, teamConfig: auth.teamConfig, resolveUser: resolveRequestUser, getSpaces,
   send, readBody, requireJson, checkOrigin,
@@ -967,7 +1035,9 @@ const createLocalProvisioner = () => startProvisioner({
   t3Url: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3,
   listBots: async () => (await botWorkspace.listBots()).filter((bot) => !botWorkspace.importingSlugs.has(bot.slug)),
   saveBot: botWorkspace.saveBot, getSettings: settingsStore.settingsOrDefaults,
-  writeInstructions: botWorkspace.writeBotInstructions, localEnvironmentId,
+  writeInstructions: botWorkspace.writeBotInstructions,
+  syncAdoptedThread: botWorkspace.syncAdoptedThreadInstructions,
+  localEnvironmentId,
 });
 provisioner = !remoteOnly && localToken ? createLocalProvisioner() : null;
 
@@ -1198,12 +1268,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
     return await serveStatic(req, res, p);
   } catch (err) {
-    console.error(req.method, p, err);
-    if (!res.headersSent) {
-      send(res, (err as HttpError).status ?? 500, errorBody(err));
-    } else {
-      res.end();
-    }
+    sendRequestError(req, res, p, err);
   }
 });
 auth.attachServer(server);
@@ -1311,6 +1376,8 @@ function stopGateway() {
   environmentPool.closeAll();
   events.closeAll();
   auth.remoteAccess.stop();
+  profileT3Agent?.destroy();
+  void profileT3Dispatcher?.destroy().catch(() => {});
   try { db.close(); } catch {}
   if (!secondaryProfile) {
     try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {}
@@ -1329,6 +1396,10 @@ if (!secondaryProfile && process.platform !== "win32") {
   process.on("SIGHUP", () => { profileRoutes.syncProfileGateways().catch((error) => console.error("Could not reload Threebot profiles:", error)); });
 }
 onProfileDisconnect = stopGateway;
+if (disconnectedEarly) {
+  stopGateway();
+  await new Promise<never>(() => {});
+}
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();

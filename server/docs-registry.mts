@@ -59,6 +59,7 @@ type DocMeta = { category: string; order: number };
 const KNOWN_DOCS: Readonly<Record<string, DocMeta>> = {
   "migrate-from-hermes": { category: "Getting Started", order: 5 },
   "existing-subscriptions": { category: "Getting Started", order: 6 },
+  "multi-provider-fallback": { category: "Getting Started", order: 7 },
   "phone-access": { category: "Mobile", order: 9 },
   "mobile-ios": { category: "Mobile", order: 10 },
   "mobile-android": { category: "Mobile", order: 11 },

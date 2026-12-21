@@ -53,6 +53,16 @@ function readStoredUpdateChannel(): UpdateChannel | null {
   }
 }
 
+/** The channel GET /api/system reports, from `updateChannel` then `channel`; null when neither is a known channel name. */
+function reportedUpdateChannel(info: SystemInfo): UpdateChannel | null {
+  for (const value of [info.updateChannel, info.channel]) {
+    if (typeof value !== "string") continue;
+    const name = value.trim().toLowerCase();
+    if (name === "stable" || name === "nightly" || name === "preview") return normalizeUpdateChannel(name);
+  }
+  return null;
+}
+
 function writeStoredUpdateChannel(channel: UpdateChannel): void {
   try {
     if (typeof localStorage !== "undefined") localStorage.setItem(UPDATE_CHANNEL_STORAGE_KEY, channel);
@@ -150,7 +160,8 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
   const format = useFormat();
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [error, setError] = useState("");
-  const [checking, setChecking] = useState(false);
+  // The pane checks for updates as soon as it opens.
+  const [checking, setChecking] = useState(true);
   const [updating, setUpdating] = useState<{ version: string; message?: string } | null>(null);
   const [startingUpdate, setStartingUpdate] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
@@ -161,71 +172,90 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
   }, []);
   const [channel, setChannel] = useState<UpdateChannel>(() => readStoredUpdateChannel() ?? "stable");
-  const [channelLoaded, setChannelLoaded] = useState(false);
   const [channelBusy, setChannelBusy] = useState(false);
+  const channelBusyRef = useRef(false);
+  // Bumped when a check starts and when a channel switch starts or ends: only the newest /api/system answer is applied.
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  /** Adopt the gateway's channel from /api/system; an older gateway without one keeps this device's choice or infers it from the version. */
+  const syncChannel = (next: SystemInfo) => {
+    const remote = reportedUpdateChannel(next);
+    if (remote) {
+      setChannel(remote);
+      writeStoredUpdateChannel(remote);
+    } else if (!readStoredUpdateChannel() && next.version) {
+      setChannel(channelForVersion(next.version));
+    }
+  };
 
   const check = async (force: boolean) => {
+    const seq = ++requestSeqRef.current;
     setChecking(true);
-    try { setInfo(await api.system(force)); setError(""); } catch (e) { setError(message(e)); }
-    finally { setChecking(false); }
+    const current = () => mountedRef.current && seq === requestSeqRef.current;
+    try {
+      const next = await api.system(force);
+      if (!current()) return;
+      setInfo(next);
+      setError("");
+      syncChannel(next);
+    } catch (e) { if (current()) setError(message(e)); }
+    finally { if (current()) setChecking(false); }
   };
   useEffect(() => { void check(false); }, []);
-  useEffect(() => {
-    let live = true;
-    fetch("/api/updates/channel", { cache: "no-store" })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        const body = await res.json().catch(() => null) as { channel?: unknown } | null;
-        return body?.channel !== undefined ? normalizeUpdateChannel(body.channel) : null;
-      })
-      .then((remoteChannel) => {
-        if (!live) return;
-        if (remoteChannel) {
-          setChannel(remoteChannel);
-          writeStoredUpdateChannel(remoteChannel);
-        }
-        setChannelLoaded(true);
-      })
-      .catch(() => { if (live) setChannelLoaded(true); });
-    return () => { live = false; };
-  }, []);
-  useEffect(() => {
-    if (channelLoaded || readStoredUpdateChannel() || !info?.version) return;
-    setChannel(channelForVersion(info.version));
-  }, [channelLoaded, info?.version]);
 
   const changeChannel = async (next: UpdateChannel) => {
     const previous = channel;
+    // Drop any check already in flight: its answer predates the switch.
+    requestSeqRef.current += 1;
+    setChecking(false);
     setChannel(next);
     writeStoredUpdateChannel(next);
+    channelBusyRef.current = true;
     setChannelBusy(true);
+    let failure = "";
     try {
       const res = await fetch("/api/updates/channel", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ channel: next }),
       });
+      if (!mountedRef.current) return;
       if (res.ok) {
         const body = await res.json().catch(() => null) as { channel?: unknown } | null;
+        if (!mountedRef.current) return;
         const saved = body?.channel !== undefined ? normalizeUpdateChannel(body.channel, next) : next;
         setChannel(saved);
         writeStoredUpdateChannel(saved);
-        await check(true);
       } else if (res.status !== 404 && res.status !== 405 && res.status !== 501) {
         const body = await res.json().catch(() => null) as { error?: string } | null;
+        if (!mountedRef.current) return;
         setChannel(previous);
         writeStoredUpdateChannel(previous);
-        setError(body?.error || `Couldn't switch update channel (${res.status})`);
+        failure = body?.error || `Couldn't switch update channel (${res.status})`;
       }
     } catch {
       // Gateway without /api/updates/channel falls back to local preference gracefully.
+    }
+    if (!mountedRef.current) return;
+    // Also drop any check started while the switch was pending, then reload with the result.
+    requestSeqRef.current += 1;
+    try {
+      await check(!failure);
+      if (failure && mountedRef.current) setError(failure);
     } finally {
-      setChannelBusy(false);
+      channelBusyRef.current = false;
+      if (mountedRef.current) setChannelBusy(false);
     }
   };
 
   const update = async () => {
-    if (startingUpdate || updating) return;
+    if (startingUpdate || updating || channelBusyRef.current) return;
+    const seq = requestSeqRef.current;
     setError("");
     setStartingUpdate(true);
     abortRef.current?.abort();
@@ -239,7 +269,11 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
         if (!controller.signal.aborted) setUpdating({ version, message: statusMessage });
       }, controller.signal);
       if (controller.signal.aborted) return;
-      if (!started) return void check(true);
+      // Nothing to install: re-check, unless the pane closed or a channel switch or newer check began meanwhile.
+      if (!started) {
+        if (mountedRef.current && !channelBusyRef.current && seq === requestSeqRef.current) void check(true);
+        return;
+      }
       if (failed) { setUpdating(null); setError(failed); }
     } catch (e) { if (!controller.signal.aborted) { setUpdating(null); setError(message(e)); } }
     finally { if (!controller.signal.aborted) setStartingUpdate(false); }
@@ -288,7 +322,7 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
   const canUpdate = info?.canUpdate ?? (canAutoUpdate || isWindowsInstaller);
   const fallbackInstallerUrl = isWindowsInstaller ? safeWindowsInstallerUrl(latest) : null;
 
-  let desc = t("common.checking");
+  let desc = checking ? t("common.checking") : t("settings.updates.checkUnavailable");
   if (info) {
     if (updating) {
       desc = updating.message
@@ -318,8 +352,8 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
         {updating || startingUpdate ? <Spinner /> : <span className="flex shrink-0 items-center gap-3">
           {info?.checkedAt && <span className="text-[12.5px] text-muted">{t("settings.updates.lastChecked", { when: timeAgo(info.checkedAt, Date.now(), t, format) })}</span>}
           {info?.updateAvailable && canUpdate && latest
-            ? <Pill onClick={() => void update()}>{isWindowsInstaller ? t("nav.updateToVersion", { version: latest.version }) : t("settings.updates.updateButton")}</Pill>
-            : <Pill variant="soft" disabled={checking} onClick={() => void check(true)}>{checking ? t("common.checking") : t("settings.updates.checkNow")}</Pill>}
+            ? <Pill disabled={channelBusy} onClick={() => void update()}>{isWindowsInstaller ? t("nav.updateToVersion", { version: latest.version }) : t("settings.updates.updateButton")}</Pill>
+            : <Pill variant="soft" disabled={checking || channelBusy} onClick={() => void check(true)}>{checking ? t("common.checking") : t("settings.updates.checkNow")}</Pill>}
         </span>}
       </Row>
       <UpdateChannelPicker

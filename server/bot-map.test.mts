@@ -26,6 +26,19 @@ test("Map counts delivered messages by Bot and skips self and unknown senders", 
   ]);
 });
 
+test("#555: a self-message is no edge, even between two records that share the thread", async () => {
+  const { aggregateBotEdges } = await import("./bot-map.mts");
+  const bots = [
+    { slug: "career", projectId: "project-c", mainThreadId: "main-c" },
+    { slug: "career-copy", projectId: "project-c", mainThreadId: "main-c" },
+    { slug: "beta", projectId: "project-b", mainThreadId: "main-b" },
+  ];
+  const receivers = { "main-c": { sequence: 1, messages: { self: "main-c", peer: "main-b" } } };
+  const edges = aggregateBotEdges(bots, {}, receivers);
+  assert.equal(edges.some((edge) => ["career", "career-copy"].includes(edge.from) && ["career", "career-copy"].includes(edge.to)), false);
+  assert.ok(edges.every((edge) => edge.from === "beta"));
+});
+
 test("Bot Map keeps counts on failure, deduplicates replay, and reloads its cursor", async (t) => {
   const { createBotMap } = await import("./bot-map.mts");
   const directory = await mkdtemp(join(tmpdir(), "threebot-map-"));

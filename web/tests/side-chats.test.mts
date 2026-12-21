@@ -484,4 +484,7 @@ test("queued messages say who sent them, and yours stay plain", () => {
   assert.deepEqual(queuedSender(message({ senderThreadId: "x", text: "From Ada: done" }), names), { kind: "agent", label: "Ada", text: "done" });
   assert.equal(queuedSender(message({ senderThreadId: "x" }), names).label, "Another thread");
   assert.deepEqual(queuedSender(message({ createdBy: "agent", creationSource: "server" }), names), { kind: "server", label: "T3 Code", text: "hello" });
+  // #555: a message this thread queued to itself names this chat, not the Bot that owns it nor "Another thread".
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: keep going" }), names, "b1"), { kind: "agent", label: "This chat", text: "keep going" });
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: done" }), names, "other"), { kind: "agent", label: "Roka", text: "done" });
 });

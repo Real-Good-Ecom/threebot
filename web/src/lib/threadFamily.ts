@@ -28,10 +28,17 @@ export function runOrdinal(runId: unknown, runs: Record<string, { ordinal?: numb
  * The oldest run a partially loaded thread holds rows for, or null when the whole history is loaded.
  * Records from older runs (subagents, plans) belong to rows not loaded yet and must not show at the end.
  */
-export function loadedRunFloor(items: readonly TurnItem[], runs: Record<string, { ordinal?: number }>, partial: boolean): number | null {
+export function loadedRunFloor(
+  items: readonly TurnItem[],
+  runs: Record<string, { ordinal?: number }>,
+  partial: boolean,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): number | null {
   if (!partial) return null;
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   let floor: number | null = null;
   for (const item of items) {
+    if (excluded?.has(item.id)) continue;
     const ordinal = runOrdinal(item.runId, runs);
     if (ordinal !== null && (floor === null || ordinal < floor)) floor = ordinal;
   }
@@ -44,9 +51,17 @@ const taskItems = new WeakMap<object, TurnItem>();
  * Records without a row are placed where they started, after the last row that started before them, not at the end.
  * runFloor: in a partly loaded thread, records from older runs, or that started before the oldest loaded row, are left out.
  */
-export function supplementSubagents(items: TurnItem[], agents: unknown[], threadId: string, runFloor: number | null = null): TurnItem[] {
+export function supplementSubagents(
+  items: TurnItem[],
+  agents: unknown[],
+  threadId: string,
+  runFloor: number | null = null,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): TurnItem[] {
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   const represented = new Set(items.filter(item => item.type === "subagent").map(item => item.subagentId));
   const timeline = items.flatMap(item => {
+    if (excluded?.has(item.id)) return [];
     const at = Date.parse(item.startedAt ?? "");
     return Number.isFinite(at) ? [[at, item.ordinal] as const] : [];
   }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);

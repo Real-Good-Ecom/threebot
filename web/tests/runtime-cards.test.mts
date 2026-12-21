@@ -29,7 +29,7 @@ const bundle = await buildOnce({
       export { ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard } from ${JSON.stringify(`${src}components/Cards.tsx`)};
       export { ModelPicker } from ${JSON.stringify(`${src}components/ModelPicker.tsx`)};
       export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
-      export { secretInputs, canSubmitSecret, secretValuesToSubmit } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
+      export { secretInputs, canSubmitSecret, secretValuesToSubmit, requestStatus } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:runtime-cards-tests", write: false },
@@ -39,7 +39,7 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-runtime-cards-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, secretInputs, canSubmitSecret, secretValuesToSubmit, useApp, t3 } = await import(pathToFileURL(testEntry).href);
+const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, secretInputs, canSubmitSecret, secretValuesToSubmit, requestStatus, useApp, t3 } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, calls, transport, questionViews;
 beforeEach(() => {
@@ -980,4 +980,127 @@ test('a routine quiet pass reads as passed and stays muted', async () => {
   assert.match(host.textContent ?? '', /Passed quietly/u);
   assert.match(host.textContent ?? '', /Nothing to report\./u);
   assert.equal(host.querySelector('[role="group"]').getAttribute('aria-label'), 'Alpha, routine Tidy memory: Passed quietly');
+});
+
+test("requestStatus classifies async message-mode questions as pending while preserving terminal safety invariants", () => {
+  const asyncItem = (extra: Partial<ItemFixture> = {}) => item("user_input_request", { status: "completed", responseMode: "message", questions: [question], ...extra });
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(asyncItem({ responseMode: undefined }), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: undefined })), "pending");
+  assert.equal(requestStatus(asyncItem({ questionAnswer: null }), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(item("user_input_request", { status: "pending" }), request({ status: "pending" })), "pending");
+  // Safety invariants: completed without request, answered, terminal request/item, not_resumable, or non-question approvals stay non-pending.
+  assert.equal(requestStatus(asyncItem(), undefined), "resolved");
+  assert.equal(requestStatus(asyncItem({ questionAnswer: { requestId: "request-1", answers: { choice: "first-id" } } }), request({ status: "pending", responseCapability: { type: "message" } })), "resolved");
+  assert.equal(requestStatus(asyncItem(), request({ status: "resolved", responseCapability: { type: "message" } })), "resolved");
+  assert.equal(requestStatus(asyncItem({ status: "cancelled" }), request({ status: "pending", responseCapability: { type: "message" } })), "cancelled");
+  assert.equal(requestStatus(asyncItem({ status: "expired" }), request({ status: "pending", responseCapability: { type: "message" } })), "expired");
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: { type: "not_resumable" } })), "unavailable");
+  assert.equal(requestStatus(asyncItem(), request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } })), "resolved", "completed async question requires exact requestId match");
+  assert.equal(requestStatus(item("approval_request", { status: "completed" }), request({ kind: "command", status: "pending", responseCapability: { type: "message" } })), "resolved");
+});
+
+test("an unmounted draft is cleared when a fresh bounded snapshot resolves or drops its off-window question item", async () => {
+  const value = fixtures.question();
+  value.item.status = "completed";
+  value.item.responseMode = "message";
+  value.request = request({ status: "pending", responseCapability: { type: "message" } });
+  await render("question", value);
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished off-window draft");
+  await act(async () => root.render(null));
+
+  // Snapshot carries the resolved request while omitting the off-window question item.
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "request-1": request({ status: "resolved", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "draft cleared when off-window item was omitted and request resolved");
+
+  // Also cleared when both old item and req-1 disappear while an unrelated suffix-matching request is pending.
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished draft facing unrelated suffix");
+  await act(async () => root.render(null));
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "other-provider:request-1": request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "unrelated suffix pending request does not keep omitted draft alive");
+  assert.equal(calls.length, 0);
+});
+
+test("async message-mode question stays open, pinned last, and keeps its draft while the agent continues working", async () => {
+  const asyncItem = item("user_input_request", {
+    id: "q-async",
+    ordinal: 2,
+    status: "completed",
+    responseMode: "message",
+    questions: [question],
+  });
+  const asyncReq = request({ status: "pending", responseCapability: { type: "message" } });
+  const followUp = item("assistant_message", { id: "msg-later", ordinal: 3, status: "inProgress", streaming: true, text: "Still working on the rest..." });
+  const bot = { slug: "lab", name: "Lab", workspaceRoot: "/w", mainThreadId: "thread-1", shape: "blob", color: "teal" };
+  const entries = buildEntries([asyncItem, followUp], { bot, botsByThread: new Map(), tasks: [], requests: { "request-1": asyncReq }, threadId: "thread-1" });
+  assert.deepEqual(entries.filter((e) => e.kind !== "date").map((e) => e.id), ["msg-later", "q-async"], "open async question is pinned after newer messages");
+
+  const entry = entries.find((e) => e.id === "q-async");
+  assert.ok(entry);
+  useApp.setState({ threadData: { "thread-1": { loaded: true, runs: {}, subagents: {}, items: { "q-async": asyncItem, "msg-later": followUp }, requests: { "request-1": asyncReq } } } });
+  await render("question", entry);
+  assert.equal(document.querySelector("[data-request-receipt]"), null, "renders as an open card, not a collapsed receipt");
+  assert.ok(document.querySelector('[aria-label="Dismiss"]'), "async message question is dismissible");
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Keep this while streaming");
+
+  // Streaming assistant updates must not wipe the unfinished draft of an active async question.
+  await act(async () => useApp.setState({ threadData: { "thread-1": {
+    loaded: true, runs: {}, subagents: {},
+    items: { "q-async": asyncItem, "msg-later": { ...followUp, text: "Still working on the rest... step 2" } },
+    requests: { "request-1": asyncReq },
+  } } }));
+  assert.equal(document.querySelector("input")?.value, "Keep this while streaming");
+
+  // Submitting answers the async question and transitions cleanly to an answered receipt once resolved.
+  const pending = deferred();
+  await submit();
+  assertCommand({ type: "runtime-request.respond", answers: { choice: "Keep this while streaming" } });
+  await act(async () => pending.resolve());
+  const answeredItem = { ...asyncItem, questionAnswer: { requestId: "request-1", answers: { choice: "Keep this while streaming" } } };
+  const resolvedReq = request({ status: "resolved", answers: { choice: "Keep this while streaming" }, responseCapability: { type: "message" } });
+  const afterEntries = buildEntries([answeredItem, followUp], { bot, botsByThread: new Map(), tasks: [], requests: { "request-1": resolvedReq }, threadId: "thread-1" });
+  assert.deepEqual(afterEntries.filter((e) => e.kind !== "date").map((e) => e.id), ["q-async", "msg-later"], "resolved question returns to chronological order");
+  await render("question", afterEntries.find((e) => e.id === "q-async"));
+  assert.ok(document.querySelector("[data-request-receipt]"));
+  assert.match(document.body.textContent, /Answered 'Keep this while streaming'/);
+});
+
+test("async question remains interactive when turn-item arrives a frame before its runtime request", async () => {
+  const asyncItem = item("user_input_request", { id: "q-race", status: "completed", responseMode: "message", questions: [question] });
+  await render("question", { kind: "question", id: "q-race", item: asyncItem, request: undefined });
+  assert.ok(document.querySelector("[data-request-receipt]"), "completed item without request is initially non-pending");
+
+  const asyncReq = request({ status: "pending", responseCapability: { type: "message" } });
+  await render("question", { kind: "question", id: "q-race", item: asyncItem, request: asyncReq });
+  assert.equal(document.querySelector("[data-request-receipt]"), null);
+  assert.equal(button("First").disabled, false, "buttons are active once the pending request arrives");
+  await click(button("First"));
+  assertCommand({ type: "runtime-request.respond", answers: { choice: "first-id" } });
 });

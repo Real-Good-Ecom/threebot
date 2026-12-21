@@ -82,6 +82,52 @@
           "item": "https://threebot.dev/docs/cloudflare-access/"
         }
       ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/cloudflare-access/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How do I put a self-hosted app like Threebot behind Google sign-in?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Run a Cloudflare Tunnel from the machine to your own domain, create a Cloudflare Access application for that address with Google as its only login method, then set CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD and CF_ACCESS_EMAILS in Threebot and restart it. Nobody reaches the app until Google has signed them in."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Cloudflare Access free for a personal setup?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Cloudflare Zero Trust's free plan covers up to 50 people, and the tunnel itself costs nothing. You only need a domain on Cloudflare, on any plan."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it work with a personal Gmail account, or only Google Workspace?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A personal Gmail account works: this guide uses Cloudflare's Google login, which accepts any Google account. List the addresses you allow in both the Access policy and CF_ACCESS_EMAILS. With a Workspace domain you can use Cloudflare's Google Workspace login instead."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does Threebot check besides Cloudflare's login page?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Every request must carry Cloudflare's signed token. Threebot verifies its signature against your team's public keys, that its audience matches your AUD tag, that it hasn't expired, and that its email is on your CF_ACCESS_EMAILS list. A request that reaches the app without a valid token doesn't get in."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How often will my phone ask me to sign in again?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Only when the Access session ends. Set Session Duration on the Access application to something long, such as one month, and the Home Screen app stays signed in until then."
+          }
+        }
+      ]
     }
   ]
 }
@@ -111,7 +157,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +260,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -227,11 +275,18 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#4-tell-threebot">4. Tell Threebot</a>
     <a href="#check-it">Check it</a>
     <a href="#good-to-know">Good to know</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#how-do-i-put-a-self-hosted-app-like-threebot-behind-google-sign-in">How do I put a self-hosted app like Threebot behind Google sign-in?</a>
+    <a class="sub" href="#is-cloudflare-access-free-for-a-personal-setup">Is Cloudflare Access free for a personal setup?</a>
+    <a class="sub" href="#does-it-work-with-a-personal-gmail-account-or-only-google-workspace">Does it work with a personal Gmail account, or only Google Workspace?</a>
+    <a class="sub" href="#what-does-threebot-check-besides-cloudflare-s-login-page">What does Threebot check besides Cloudflare&#39;s login page?</a>
+    <a class="sub" href="#how-often-will-my-phone-ask-me-to-sign-in-again">How often will my phone ask me to sign in again?</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -264,7 +319,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/cloudflare-access.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -306,6 +361,17 @@ APP_URL=https://bot.example.com</code></pre>
 <ul><li>Open <code>https://bot.example.com</code> in a private window. You should land on Google, then in the app.</li><li><code>curl -I https://bot.example.com/api/bots</code> should be stopped by Cloudflare with a redirect to the login page, never a <code>200</code>.</li><li><strong>Sign Out</strong> in Settings ends both the app session and the Cloudflare one.</li></ul>
 <h2 id="good-to-know">Good to know</h2>
 <ul><li><strong>Opening it on this machine.</strong> With Access on, a request without a Cloudflare token only gets in with the app password. So <code>http://127.0.0.1:3780</code> stops working unless you set a password in <strong>Settings → Remote access</strong>. With one, the sign-in screen there asks for the password, and your own domain still goes through Google. The Tailscale link keeps working either way, because it signs you in with your Tailscale identity.</li><li><strong>On your phone,</strong> add <code>https://bot.example.com</code> to the home screen. Notifications work because it&#39;s HTTPS. Google sign-in happens inside the app the first time, then again when the Access session runs out.</li><li><strong>The quick-tunnel link</strong> in Settings isn&#39;t behind Access, so it still uses the password. You don&#39;t need it once your own domain works.</li><li><strong>Turning it off:</strong> remove the three <code>CF_ACCESS_*</code> lines and restart Threebot, then delete the Access application and the tunnel route in Cloudflare.</li></ul>
+<h2 id="faq">FAQ</h2>
+<h3 id="how-do-i-put-a-self-hosted-app-like-threebot-behind-google-sign-in">How do I put a self-hosted app like Threebot behind Google sign-in?</h3>
+<p>Run a Cloudflare Tunnel from the machine to your own domain, create a Cloudflare Access application for that address with Google as its only login method, then set <code>CF_ACCESS_TEAM_DOMAIN</code>, <code>CF_ACCESS_AUD</code> and <code>CF_ACCESS_EMAILS</code> in Threebot and restart it. Nobody reaches the app until Google has signed them in.</p>
+<h3 id="is-cloudflare-access-free-for-a-personal-setup">Is Cloudflare Access free for a personal setup?</h3>
+<p>Yes. Cloudflare Zero Trust&#39;s free plan covers up to 50 people, and the tunnel itself costs nothing. You only need a domain on Cloudflare, on any plan.</p>
+<h3 id="does-it-work-with-a-personal-gmail-account-or-only-google-workspace">Does it work with a personal Gmail account, or only Google Workspace?</h3>
+<p>A personal Gmail account works: this guide uses Cloudflare&#39;s Google login, which accepts any Google account. List the addresses you allow in both the Access policy and <code>CF_ACCESS_EMAILS</code>. With a Workspace domain you can use Cloudflare&#39;s Google Workspace login instead.</p>
+<h3 id="what-does-threebot-check-besides-cloudflare-s-login-page">What does Threebot check besides Cloudflare&#39;s login page?</h3>
+<p>Every request must carry Cloudflare&#39;s signed token. Threebot verifies its signature against your team&#39;s public keys, that its audience matches your AUD tag, that it hasn&#39;t expired, and that its email is on your <code>CF_ACCESS_EMAILS</code> list. A request that reaches the app without a valid token doesn&#39;t get in.</p>
+<h3 id="how-often-will-my-phone-ask-me-to-sign-in-again">How often will my phone ask me to sign in again?</h3>
+<p>Only when the Access session ends. Set <strong>Session Duration</strong> on the Access application to something long, such as one month, and the Home Screen app stays signed in until then.</p>
     </div>
   </article>
 </main>

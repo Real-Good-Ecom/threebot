@@ -76,7 +76,15 @@ function capped(limit: number, overlapBytes = MASK_OVERLAP_BYTES) {
 }
 
 /** How a test kills what its shell started. Injected by tests. */
-export type GateTreeKill = (target: { pid: number; shellExited: boolean; startedAt: Date }) => void;
+export type GateTreeKill = (target: {
+  pid: number;
+  shellExited: boolean;
+  startedAt: Date;
+  exitedAt?: Date;
+  hasExited?: () => boolean;
+  getExitedAt?: () => Date | undefined;
+  onExit?: (callback: (at: Date) => void) => void;
+}) => void;
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ESRCH";
 
@@ -96,7 +104,15 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code ===
  * still answers and drops the pipes, so the editor never waits on it.
  */
 export function killGateTree(
-  { pid, shellExited, startedAt }: { pid: number; shellExited: boolean; startedAt: Date },
+  { pid, shellExited, startedAt, exitedAt, hasExited, getExitedAt, onExit }: {
+    pid: number;
+    shellExited: boolean;
+    startedAt: Date;
+    exitedAt?: Date;
+    hasExited?: () => boolean;
+    getExitedAt?: () => Date | undefined;
+    onExit?: (callback: (at: Date) => void) => void;
+  },
   {
     platform = process.platform,
     killPid = process.kill,
@@ -119,26 +135,49 @@ export function killGateTree(
     }
     return;
   }
-  const sweep = () => {
-    // Every orphan of the shell started since the test began, each with its own tree.
+  const sweep = (exited: boolean, boundExitedAt: Date | undefined) => {
+    // Every orphan of the shell started between the test's start and the shell's exit, each with its own tree.
+    // On Windows libuv holds the shell's process handle until right before emitting "exit", so the kernel
+    // cannot recycle `pid` before `boundExitedAt`. Capping CreationDate at `boundExitedAt + 1 ms` (only the
+    // sub-millisecond rounding margin between Date.now() and WMI's microsecond CreationDate) and strictly
+    // before any live process that has already recycled `pid` prevents killing unrelated processes' children.
     // Uses [wmisearcher] directly instead of Get-CimInstance so PowerShell skips loading CimCmdlets,
     // and parses WMI's DMTF timestamp directly as UTC minus its signed minute offset (DST-safe).
     const since = startedAt.toISOString();
+    const until = boundExitedAt ? new Date(boundExitedAt.getTime() + 1).toISOString() : "";
     const command = `$inv=[Globalization.CultureInfo]::InvariantCulture; `
-      + `$since=[datetime]::Parse('${since}',$inv,[Globalization.DateTimeStyles]::RoundtripKind); `
       + `$utc=[Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal; `
+      + `$parse={param($d) if($d -match '^(\\d{14}\\.\\d{6})([+-]\\d{3})$'){[datetime]::ParseExact($Matches[1],'yyyyMMddHHmmss.ffffff',$inv,$utc).AddMinutes(-[int]$Matches[2])}}; `
+      + `$since=[datetime]::Parse('${since}',$inv,[Globalization.DateTimeStyles]::RoundtripKind); `
+      + `$until=${until ? `[datetime]::Parse('${until}',$inv,[Globalization.DateTimeStyles]::RoundtripKind)` : "$null"}; `
+      + `$reusedAt=$null; `
+      + `if(${exited ? "$true" : "$false"}){$p=([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get()|Select-Object -First 1; if($p){$reusedAt=& $parse $p.CreationDate}}; `
       + `([wmisearcher]'SELECT ProcessId,CreationDate FROM Win32_Process WHERE ParentProcessId=${pid}').Get() `
-      + `| Where-Object { $_.CreationDate -match '^(\\d{14}\\.\\d{6})([+-]\\d{3})$' `
-      + `-and [datetime]::ParseExact($Matches[1],'yyyyMMddHHmmss.ffffff',$inv,$utc).AddMinutes(-[int]$Matches[2]) -ge $since } `
+      + `| Where-Object { $t=& $parse $_.CreationDate; $t -and $t -ge $since -and (-not $until -or $t -le $until) -and (-not $reusedAt -or $t -lt $reusedAt) } `
       + `| ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }`;
     try {
       run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]).once("error", () => {});
     } catch { /* nothing more to try: the grace timer answers */ }
   };
-  if (shellExited) return sweep();
+  if (shellExited) return sweep(true, getExitedAt?.() ?? exitedAt);
   const fallback = () => {
+    // Re-check live exit state: if the shell exited while taskkill was running, never call killPid()
+    // on a potentially recycled PID, and always bound the orphan sweep with exited=true + an exit timestamp.
+    const nowExited = Boolean(hasExited?.());
+    if (nowExited) return sweep(true, getExitedAt?.() ?? exitedAt ?? new Date());
     try { killPid(pid, "SIGKILL"); } catch { /* already gone */ }
-    sweep();
+    if (!onExit) return sweep(true, getExitedAt?.() ?? exitedAt ?? new Date());
+    // Wait briefly for the shell's exit event so sweep() gets the exact exitedAt timestamp + recycled-PID check.
+    let swept = false;
+    const go = (at: Date) => {
+      if (swept) return;
+      swept = true;
+      clearTimeout(bound);
+      sweep(true, at);
+    };
+    const bound = setTimeout(() => go(getExitedAt?.() ?? new Date()), 500);
+    bound.unref?.();
+    onExit(go);
   };
   try {
     const killer = run("taskkill.exe", ["/PID", String(pid), "/T", "/F"]);
@@ -231,9 +270,11 @@ export function runGateTest({
       finish(null, null, (error as Error).message || "The shell could not start.");
       return;
     }
+    let shellExitedAt: Date | undefined;
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.once("error", (error) => finish(null, null, error.message || "The shell could not start."));
+    child.once("exit", () => { shellExitedAt = new Date(); });
     // "close" waits for every process holding the pipes, so a background child it left is counted too.
     child.once("close", (code, exitSignal) => finish(code, exitSignal));
     const kill = () => {
@@ -241,7 +282,22 @@ export function runGateTest({
       clearTimeout(killTimer);
       // Even when the shell has already exited: a background child it left can still hold the pipes.
       if (child.pid !== undefined) {
-        try { killTree({ pid: child.pid, shellExited: child.exitCode !== null || child.signalCode !== null, startedAt }); } catch { /* the grace timer answers */ }
+        const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+        const onExit = (callback: (at: Date) => void) => {
+          if (shellExitedAt) callback(shellExitedAt);
+          else child.once("exit", () => callback(shellExitedAt ?? new Date()));
+        };
+        try {
+          killTree({
+            pid: child.pid,
+            shellExited: hasExited(),
+            startedAt,
+            exitedAt: shellExitedAt,
+            hasExited,
+            getExitedAt: () => shellExitedAt,
+            onExit,
+          });
+        } catch { /* the grace timer answers */ }
       }
       // A grandchild that escaped the tree could hold the pipes open forever: answer anyway.
       graceTimer = setTimeout(() => finish(child.exitCode, child.signalCode), closeGraceMs);

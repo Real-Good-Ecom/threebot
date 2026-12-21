@@ -1099,3 +1099,78 @@ test("the Bot usage chart header is tokens-only in English and Spanish, while Pr
     }
   }
 });
+
+test("Share card opens a zero-PII PNG preview with Copy image and Download PNG, even on the By Bot view", async () => {
+  // happy-dom has no 2D canvas: record what the card draws and hand back a PNG blob.
+  const drawn: string[] = [];
+  const Canvas = window.HTMLCanvasElement.prototype as any;
+  const previous = { getContext: Canvas.getContext, toBlob: Canvas.toBlob };
+  const ctx = new Proxy({} as Record<string, unknown>, {
+    get(target, key) {
+      if (key in target) return target[key as string];
+      if (key === "fillText") return (value: string) => { drawn.push(value); };
+      if (key === "measureText") return (value: string) => ({ width: value.length * 10 });
+      if (key === "createRadialGradient" || key === "createLinearGradient") return () => ({ addColorStop() {} });
+      return () => {};
+    },
+    set(target, key, value) { target[key as string] = value; return true; },
+  });
+  Canvas.getContext = () => ctx;
+  Canvas.toBlob = (cb: (blob: Blob) => void, type: string) => cb(new Blob(["png"], { type }));
+  const written: Array<Record<string, unknown>> = [];
+  const nav = window.navigator as any;
+  const previousClipboard = Object.getOwnPropertyDescriptor(nav, "clipboard");
+  Object.defineProperty(nav, "clipboard", { configurable: true, value: { write: async (items: any[]) => { written.push(items[0].items); } } });
+  (globalThis as any).ClipboardItem = class { items: unknown; constructor(items: unknown) { this.items = items; } };
+  const downloads: string[] = [];
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+  window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push(this.download); };
+  // The dialog's focus trap reads computed styles.
+  (globalThis as any).getComputedStyle = window.getComputedStyle.bind(window);
+  try {
+    await renderCard({ data: multiLabDashboard });
+    await chooseGroup("bot");
+    const button = host.querySelector<HTMLButtonElement>('[data-usage-share-button="true"]');
+    assert.ok(button, "Share card button shows when there is lab usage");
+    assert.match(button.textContent ?? "", /Share card/);
+    await click(button);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    const dialog = document.querySelector('[data-usage-share-dialog="true"]');
+    assert.ok(dialog, "preview dialog opens");
+    assert.ok(document.querySelector('[data-usage-share-preview="true"]')?.getAttribute("src"), "PNG preview renders");
+    assert.match(document.querySelector('[data-usage-share-privacy="true"]')?.textContent ?? "", /never bot names, prompts, or spend/);
+
+    const card = drawn.join("\n");
+    for (const secret of ["Scout", "Chief", "Scribe", "Codex Reviewer", "claude-opus", "gpt-6.1", "$"]) {
+      assert.equal(card.includes(secret), false, `card never draws ${secret}`);
+    }
+    for (const expected of ["Anthropic", "OpenAI", "1.4M", "27", "threebot.dev/stats"]) assert.ok(card.includes(expected), `card draws ${expected}`);
+
+    await click(document.querySelector('[data-usage-share-copy="true"]'));
+    assert.equal((written[0]?.["image/png"] as Blob | undefined)?.type, "image/png");
+    assert.match(document.querySelector('[data-usage-share-notice]')?.textContent ?? "", /Copied/);
+
+    await click(document.querySelector('[data-usage-share-download="true"]'));
+    assert.deepEqual(downloads, ["threebot-usage-7d.png"]);
+
+    // A browser without clipboard images gets a clear fallback message instead of a silent failure.
+    delete (globalThis as any).ClipboardItem;
+    await click(document.querySelector('[data-usage-share-copy="true"]'));
+    assert.match(document.querySelector('[data-usage-share-notice]')?.textContent ?? "", /can't copy images/);
+  } finally {
+    Canvas.getContext = previous.getContext;
+    Canvas.toBlob = previous.toBlob;
+    window.HTMLAnchorElement.prototype.click = originalClick;
+    if (previousClipboard) Object.defineProperty(nav, "clipboard", previousClipboard); else delete nav.clipboard;
+    delete (globalThis as any).ClipboardItem;
+    delete (globalThis as any).getComputedStyle;
+  }
+});
+
+test("Share card is hidden when there is no lab usage", async () => {
+  const empty = buildUsageDashboard({ rows: [], timeZone: "UTC", now: NOW });
+  await renderCard({ data: empty });
+  assert.ok(host.querySelector('[data-usage-dashboard="ready"]'));
+  assert.equal(host.querySelector('[data-usage-share-button="true"]'), null);
+});

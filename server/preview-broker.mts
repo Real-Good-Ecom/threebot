@@ -37,7 +37,7 @@ export function createPreviewBroker({ environmentForThread, environmentPool, res
     return new Promise<void>((resolve, reject) => {
       const target = new URL(envTarget.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
       for (const [k, v] of Object.entries({ threadId, tabId, interactive: "true", maxWidth: "320", maxHeight: "240", quality: "10" })) target.searchParams.set(k, v);
-      const ws = new WebSocket(target, { headers: { authorization: `Bearer ${envTarget.token}` }, maxPayload: MAX_WS_PAYLOAD });
+      const ws = new WebSocket(target, { headers: { authorization: `Bearer ${envTarget.token}` }, maxPayload: MAX_WS_PAYLOAD, ...(envTarget.agent ? { agent: envTarget.agent } : {}) });
       let stage = "connecting"; // → taking → typing → releasing
       let settled = false;
       const timers: ReturnType<typeof setTimeout>[] = [];

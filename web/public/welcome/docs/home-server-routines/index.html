@@ -97,6 +97,14 @@
         },
         {
           "@type": "Question",
+          "name": "Can I keep routines running 24/7 on a Windows PC?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to Never in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler."
+          }
+        },
+        {
+          "@type": "Question",
           "name": "Can I run Threebot on TrueNAS?",
           "acceptedAnswer": {
             "@type": "Answer",
@@ -109,6 +117,14 @@
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why should a routine run in its own conversation?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A routine with freshSession gets its own T3 thread, so each run starts from the Bot's instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet (pass) runs never notify you."
           }
         },
         {
@@ -157,7 +173,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -259,6 +276,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -278,8 +296,10 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#check-that-it-s-healthy">Check that it&#39;s healthy</a>
     <a href="#faq">FAQ</a>
     <a class="sub" href="#can-threebot-run-ai-routines-24-7-on-a-mac-mini">Can Threebot run AI routines 24/7 on a Mac mini?</a>
+    <a class="sub" href="#can-i-keep-routines-running-24-7-on-a-windows-pc">Can I keep routines running 24/7 on a Windows PC?</a>
     <a class="sub" href="#can-i-run-threebot-on-truenas">Can I run Threebot on TrueNAS?</a>
     <a class="sub" href="#do-scheduled-routines-cost-tokens-when-nothing-has-changed">Do scheduled routines cost tokens when nothing has changed?</a>
+    <a class="sub" href="#why-should-a-routine-run-in-its-own-conversation">Why should a routine run in its own conversation?</a>
     <a class="sub" href="#how-do-i-get-notified-on-my-phone-when-a-routine-finds-something">How do I get notified on my phone when a routine finds something?</a>
     <a class="sub" href="#does-the-always-on-machine-need-a-gpu">Does the always-on machine need a GPU?</a>
     <div class="toc-sep"></div>
@@ -287,6 +307,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -320,7 +341,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/home-server-routines.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -369,10 +390,14 @@ test -n &quot;$(git status --porcelain)&quot;</code></pre>
 <h2 id="faq">FAQ</h2>
 <h3 id="can-threebot-run-ai-routines-24-7-on-a-mac-mini">Can Threebot run AI routines 24/7 on a Mac mini?</h3>
 <p>Yes. Install it on the Mac mini, turn off sleep in System Settings → Energy, and enable automatic login so the launchd service starts after a reboot. Routines then run on schedule even when your laptop is closed.</p>
+<h3 id="can-i-keep-routines-running-24-7-on-a-windows-pc">Can I keep routines running 24/7 on a Windows PC?</h3>
+<p>Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to <strong>Never</strong> in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler.</p>
 <h3 id="can-i-run-threebot-on-truenas">Can I run Threebot on TrueNAS?</h3>
 <p>Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host itself. Install it in the guest like any Linux server, and set the guest to start when TrueNAS boots.</p>
 <h3 id="do-scheduled-routines-cost-tokens-when-nothing-has-changed">Do scheduled routines cost tokens when nothing has changed?</h3>
 <p>Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens.</p>
+<h3 id="why-should-a-routine-run-in-its-own-conversation">Why should a routine run in its own conversation?</h3>
+<p>A routine with <code>freshSession</code> gets its own T3 thread, so each run starts from the Bot&#39;s instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet <code>(pass)</code> runs never notify you.</p>
 <h3 id="how-do-i-get-notified-on-my-phone-when-a-routine-finds-something">How do I get notified on my phone when a routine finds something?</h3>
 <p>Turn on remote access, install the Threebot phone app with push notifications, and switch on the routine&#39;s Finished, Failed or Waiting alerts. Runs that end with (pass) stay silent.</p>
 <h3 id="does-the-always-on-machine-need-a-gpu">Does the always-on machine need a GPU?</h3>

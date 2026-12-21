@@ -134,6 +134,8 @@ export function reviewTools(
         }
         const to = await actions.target(targetSlug).catch(() => null);
         if (!to) throw new Error("No visible Bot has that slug, or it has no main chat yet. Check the Bots' .bot/bot.json files.");
+        // Another Bot record can still hold this conversation: that is still your own chat (#555).
+        if (to.threadId === source.threadId && to.environmentId === source.environmentId) throw new Error("A draft can't go to your own chat. Choose another Bot's slug.");
         input = { ...args, to };
       }
       const action = await actions.create({ threadId: source.threadId, environmentId: source.environmentId }, null, input).catch((error: { status?: number }) => {

@@ -84,7 +84,7 @@ export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; thr
       if (entry.kind === "card" && entry.item.id === requestId && cardState(entry.item, entry.item.threadId === threadTarget(threadId).threadId).kind === "pending") {
         return [<RetryableCard key={entry.id}>{({ key, loading, failed }) => <RequestCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>];
       }
-      if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id ?? entry.item.requestId) !== requestId || requestStatus(entry.item, entry.request) !== "pending") return [];
+      if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id !== requestId && entry.item.requestId !== requestId) || requestStatus(entry.item, entry.request) !== "pending") return [];
       return [
         entry.kind === "approval"
           ? <RetryableCard key={entry.id}>{({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>

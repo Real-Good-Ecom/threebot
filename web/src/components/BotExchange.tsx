@@ -5,8 +5,9 @@ import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
 import { HandoffState } from "./HandoffState";
-import { threadTarget } from "../lib/t3";
+import { localEnvironment, threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
+import { hasPendingCancel } from "./optionalView";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
@@ -32,17 +33,32 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     const cleanups = [leftKey, rightKey].flatMap((id) => id ? [watchThread(id, false)] : []);
     const previousFocus = document.activeElement;
     close.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !useApp.getState().dialog) openExchange(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !event.defaultPrevented &&
+        !useApp.getState().dialog &&
+        !document.querySelector(".side-chat-sheet") &&
+        !hasPendingCancel()
+      ) {
+        openExchange(null);
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
   }, [leftKey, rightKey]);
+  const localEnvironmentId = useApp(() => localEnvironment());
   const [entries, streak] = useMemo(() => {
     // Bare senderThreadId values are local to the machine that emitted them.
     if (!leftKey || !rightKey || threadTarget(leftKey).environmentId !== threadTarget(rightKey).environmentId) return [[], 0] as const;
     const items = [...Object.values(left?.items ?? {}), ...Object.values(right?.items ?? {})];
     const pair = [bot.mainThreadId!, other.mainThreadId!] as const;
-    return [botExchange(items, ...pair), observedPeerStreak(items, ...pair)] as const;
-  }, [leftKey, rightKey, left?.items, right?.items, bot.mainThreadId, other.mainThreadId]);
+    // Their shared machine by its canonical id: a send that names it is still between the two.
+    const machine = threadTarget(leftKey).environmentId ?? localEnvironmentId;
+    return [botExchange(items, ...pair, machine), observedPeerStreak(items, ...pair, machine)] as const;
+  }, [leftKey, rightKey, left?.items, right?.items, bot.mainThreadId, other.mainThreadId, localEnvironmentId]);
   // The advisory sits at the end of the transcript, so it scrolls into view the moment it appears.
   const advisory = streak >= ADVISORY_STREAK && !!bot.mainThreadId && !dismissed;
   useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }, [entries.length, advisory]);

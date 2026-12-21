@@ -11,12 +11,14 @@ const parseCsv = (raw: string) =>
     .map((part) => part.trim())
     .filter(Boolean);
 
+const EMPTY_SPACES: TeamSpace[] = [];
+
 export function TeamSpacesSection() {
   const teamMode = useApp((s) => s.teamMode);
   const teamUser = useApp((s) => s.teamUser);
   const bots = useApp((s) => s.bots);
   const rooms = useApp((s) => s.rooms);
-  const spaces = useApp((s) => s.teamSpaces);
+  const spaces = useApp((s) => s.teamSpaces ?? EMPTY_SPACES);
   const isAdmin = !teamMode || !teamUser || teamUser.role === "admin";
 
   const [editing, setEditing] = useState<string | "new" | null>(null);
@@ -37,8 +39,8 @@ export function TeamSpacesSection() {
   };
 
   useEffect(() => {
-    if (isAdmin) void reload();
-  }, [isAdmin]);
+    if (isAdmin && teamUser) void reload();
+  }, [isAdmin, teamUser]);
 
   if (!isAdmin) return null;
 

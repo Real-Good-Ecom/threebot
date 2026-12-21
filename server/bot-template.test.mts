@@ -223,6 +223,15 @@ test("an adopted Bot's standing instructions sit right after the safety rules, b
   assert.match(text, /copied under "Standing instructions" near the top of this block/u);
 });
 
+test("#555: a Bot's own main thread is this chat, never another Bot to message", () => {
+  const text = renderAgentsMd({ bot: { name: "Career", slug: "career", projectId: "p", mainThreadId: "mcp:launch:d698d6" }, settings: {}, botsRoot: "/bots" });
+  assert.match(text, /Hand work to another Bot with `t3_thread_send` to its main thread \(never your own, mcp:launch:d698d6: it's this chat\), starting "From Career:"/u);
+  // Independent workers are subagents or delegated tasks, not messages to itself.
+  assert.match(text, /Short parallel work: subagents or `delegate_task`/u);
+  const adopted = renderAgentsMd({ bot: { name: "Career", slug: "career", projectId: "p", mainThreadId: "mcp:launch:d698d6", adopted: true, workspaceRoot: "/work/repo" }, settings: {}, botsRoot: "/bots" });
+  assert.match(adopted, /never your own, mcp:launch:d698d6: it's this chat/u);
+});
+
 test("the managed block stays small enough to leave room under a 24 KB cap", () => {
   // Before #430 these were 18,340, 20,799, 20,548 and 21,241 bytes; before #461, 15,322, 17,136, 17,064 and 17,397.
   const bot = { name: "Roka", slug: "roka", label: "Inbox and calendar", projectId: "proj-123", mainThreadId: "thread-456" };
