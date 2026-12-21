@@ -27,10 +27,12 @@ export type ThreadData = {
   /** Bounded snapshots hold only recent rows; older ones load page by page from this cursor. */
   historyCursor?: string | null;
   hasMoreHistory?: boolean;
+  /** Off-window items (interrupts, pending questions/approvals) retained outside `visibleTurnItems`; excluded from the loaded-history run floor. */
+  offWindowItemIds?: string[];
 };
 
 export type MainBotIntent = { kind: "replace" } | { kind: "hide"; slug: string } | { kind: "delete"; slug: string };
-export type Dialog = null | "new-bot" | "templates" | "settings" | "setup" | "search" | "connect-apps" | { kind: "connect-apps"; url: string } | { kind: "delete-bot"; slug: string } | "adopt-project" | { kind: "rename-bot"; slug: string } | { kind: "computer"; slug: string } | { kind: "main-bot"; intent: MainBotIntent; initialSlug?: string } | { kind: "room"; id?: string } | "mobile" | { kind: "share"; id: string };
+export type Dialog = null | "new-bot" | "templates" | "settings" | "setup" | "search" | "shortcuts" | "connect-apps" | { kind: "connect-apps"; url: string } | { kind: "delete-bot"; slug: string } | "adopt-project" | { kind: "rename-bot"; slug: string } | { kind: "computer"; slug: string } | { kind: "main-bot"; intent: MainBotIntent; initialSlug?: string } | { kind: "room"; id?: string } | "mobile" | { kind: "share"; id: string };
 
 export type SearchFilter = "All" | "Actions" | "Messages" | "Bots" | "Rooms" | "Routines" | "Files" | "Apps";
 export type SearchSession = { query: string; filter: SearchFilter; index: number; scrollTop: number };
@@ -38,13 +40,15 @@ export type ToastLink = { href: string; label: string; open?: () => void };
 export type BotStatus = "idle" | "working" | "waiting" | "failed" | "unread" | "new" | "done";
 export type Attachment = { type: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; environmentId?: string };
 
-export const PREVIEWS_KEY = "bot.previews";
+// v2 (#555): earlier copies may hold "Messaged <this Bot>" for a send to its own chat, which no refresh replaces.
+export const PREVIEWS_KEY = "bot.previews.v2";
 /** A request to this gateway that has not answered in this long is not going to. */
 export const GATEWAY_PATIENCE_MS = 8_000;
 export const deadline = (ms: number) => (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined);
 
 function loadPreviews(): Record<string, ThreadPreview> {
   try {
+    localStorage.removeItem("bot.previews");
     const value: unknown = JSON.parse(localStorage.getItem(PREVIEWS_KEY) ?? "{}");
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, ThreadPreview> : {};
   } catch {
@@ -66,6 +70,8 @@ export type State = {
   fallbackModel: ModelSelection | null;
   /** The side chat open beside its parent conversation. */
   sideChat: { parentThreadId: string; threadId: string } | null;
+  /** True once the lazily loaded SideChatSheet has mounted for the active `sideChat`. */
+  sideChatReady: boolean;
   /** Side chats whose delete command is currently in flight (hidden from lists and cannot be reopened). */
   deletingSideChats: Record<string, true>;
   /** Side chats whose `thread.fork` is still in flight (prevents premature missing-shell recovery). */
@@ -177,6 +183,7 @@ export const useApp = create<State>(() => ({
   snoozePresets: [],
   fallbackModel: null,
   sideChat: null,
+  sideChatReady: false,
   deletingSideChats: {},
   pendingSideChatForks: {},
   archiveError: null,

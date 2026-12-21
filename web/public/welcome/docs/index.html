@@ -32,7 +32,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.62",
+      "softwareVersion": "0.1.63",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -43,26 +43,10 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "What is Threebot?",
+          "name": "Do I need another AI subscription to use Threebot?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. It turns a long-lived T3 Code thread into a personal Bot with a face, persistent Markdown memory, scheduled routines, an encrypted login vault, connected apps, and an installable messaging app on your phone."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How does Threebot compare to Grok Bot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Think Grok Bot, except you self-host Threebot on your own machine or server, own all your Markdown memory and files locally, and bring your existing AI subscriptions or local models through T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more) with no extra subscription or vendor lock-in."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Do I need a separate AI subscription for Threebot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "No. Threebot is free, MIT-licensed open source and does not sell AI or require a Threebot account. Your Bots run on the AI providers you already signed into in T3 Code, or on local models like Ollama."
+            "text": "No. Threebot has no account or paid tier of its own. Your Bots use the AI plans already connected to T3 Code — or local models running on your hardware."
           }
         },
         {
@@ -70,15 +54,31 @@
           "name": "How is Threebot different from T3 Code?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "T3 Code is the coding and agent runtime where threads, subagents, scheduled tasks, browser automation, secure requests, and MCP tools run. Threebot sits on top of T3 Code as a personal messaging app where each Bot is one long-lived T3 thread with a face, memory, standing instructions, vault, and phone access."
+            "text": "T3 Code is where threads, subagents, scheduled tasks, browser automation, and MCP tools execute. Threebot sits on top of T3 Code and gives you a focused messaging app: one or two persistent Bots per area of your life, each with a face, memory, vault, and phone access, orchestrating your other T3 threads."
           }
         },
         {
           "@type": "Question",
-          "name": "How is Threebot different from OpenClaw?",
+          "name": "Where does my data live?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Both are open-source, self-hosted personal AI assistants, but Threebot is built directly on T3 Code instead of implementing a separate agent runtime. That means every Bot is a normal T3 thread that reuses your existing T3 Code subscriptions, subagents, browser, secure requests, and multi-machine environments."
+            "text": "Everything stays on your own machine or server under ~/.threebot — Bot configs, Markdown memory files, encrypted Vault entries, and your Projects board. Nothing is hosted by Threebot."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Threebot made by the T3 Code team?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Threebot is an independent, MIT-licensed open-source project built on top of T3 Code. It is not affiliated with or endorsed by T3 Tools Inc."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What operating systems are supported?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "macOS, Linux, and Windows for the gateway (alongside T3 Code), plus any modern desktop browser, iOS, or Android phone via the installable PWA."
           }
         }
       ]
@@ -111,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -233,6 +235,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">Guides</div>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -275,7 +278,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="/llms.txt">Read llms.txt</a>
       <a class="btn soft" href="https://github.com/swk-tools/threebot" rel="noopener">View on GitHub</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -304,6 +307,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
             <span class="guide-card-title">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</span>
             <span class="guide-card-summary">Run self-hosted AI Bots on the Claude, ChatGPT (Codex) and Gemini plans you already pay for, through T3 Code, with no per-token API bill and no Threebot account.</span>
             <span class="guide-card-slug">/docs/existing-subscriptions/</span>
+          </a>
+          <a class="guide-card" href="/docs/multi-provider-fallback/">
+            <span class="guide-card-title">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</span>
+            <span class="guide-card-summary">Give each self-hosted Bot the subscription that suits its work, move routines to another provider when a plan runs out, and keep every run&#39;s prompt short and cache-friendly.</span>
+            <span class="guide-card-slug">/docs/multi-provider-fallback/</span>
           </a>
         </div>
       </div>

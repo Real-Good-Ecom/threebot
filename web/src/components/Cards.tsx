@@ -17,6 +17,7 @@ import "./PageCard.css";
 import { ResourceComposer } from "./WorkspaceResource";
 import { optionalView } from "./optionalView";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
+import { hostPathKey } from "../lib/workspaceLinks";
 import {
   approvalReceiptFromItem,
   questionReceiptFromItem,
@@ -284,29 +285,44 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   );
 }
 
+const IDLE_DRAFT_SUBSCRIBE = () => () => {};
+const IDLE_DRAFT_SNAPSHOT = { step: 0, answers: {} as QuestionAnswers, custom: "", showCustom: false, response: "idle" as const };
+const getIdleDraftSnapshot = () => IDLE_DRAFT_SNAPSHOT;
+
 function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const t = useT();
   const { item, request } = entry;
   const questions = requestQuestions(item.questions);
-  const draft = useMemo(() => questionDraft({ threadId, itemId: item.id, requestId: typeof item.requestId === "string" ? item.requestId : item.id }, questions), [threadId, item.id, item.requestId]);
-  const { step, answers, custom, showCustom, response: responseState } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
-  const [reviewStep, setReviewStep] = useState(0);
-  const editor = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   // Dismiss resolves the runtime request, while cancelling the question item.
   const status = item.status === "cancelled" && request?.status === "resolved" ? "cancelled" : requestStatus(item, request);
   const pending = status === "pending";
   const resolved = status === "resolved";
-  const response = { state: responseState, disabled: !pending || !draft.editable, send: draft.send };
-  useEffect(() => { if (!pending) finishQuestionDraft(draft); }, [pending, draft]);
+  const draft = useMemo(
+    () => (pending ? questionDraft({ threadId, itemId: item.id, requestId: typeof item.requestId === "string" ? item.requestId : item.id }, questions) : null),
+    [threadId, item.id, item.requestId, pending],
+  );
+  const { step, answers, custom, showCustom, response: responseState } = useSyncExternalStore(
+    draft ? draft.subscribe : IDLE_DRAFT_SUBSCRIBE,
+    draft ? draft.getSnapshot : getIdleDraftSnapshot,
+    draft ? draft.getSnapshot : getIdleDraftSnapshot,
+  );
+  const [reviewStep, setReviewStep] = useState(0);
+  const editor = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const activeDraft = useRef(draft);
+  useEffect(() => {
+    if (activeDraft.current && activeDraft.current !== draft) finishQuestionDraft(activeDraft.current);
+    activeDraft.current = draft;
+  }, [draft]);
+  const response = { state: responseState, disabled: !pending || !draft?.editable, send: draft ? draft.send : async () => false };
   const answered = questionAnswers(item, request);
   const activeStep = Math.min(pending ? step : resolved ? reviewStep : 0, questions.length - 1);
   const q = questions[activeStep];
   const bot = useApp((s) => Object.values(s.bots).find((b) => b.mainThreadId === threadId));
   if (!q) return null;
   const takeOver = pending && bot && /take over|sign in|log ?in|2fa|captcha|verify/i.test(`${q.header ?? ""} ${q.question}`);
-  const canEdit = () => pending && !response.disabled && draft.editable && step === draft.getSnapshot().step;
+  const canEdit = () => pending && !!draft && !response.disabled && draft.editable && step === draft.getSnapshot().step;
   const submit = (next: QuestionAnswers) => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     if (step < questions.length - 1) {
       draft.advance({ fromStep: step, answers: next, question: q, nextQuestion: questions[step + 1] });
       return;
@@ -315,7 +331,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
     void response.send(() => answerQuestion(threadId, request?.id ?? item.requestId, next));
   };
   const choose = (value: string) => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     const current = draft.getSnapshot().answers;
     const answer = current[q.id];
     const selected = Array.isArray(answer) ? answer : [];
@@ -333,7 +349,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const customValues = values.filter((value) => !q.options.some((option) => (option.value ?? option.label) === value));
   const customAnswer = showCustom ? customQuestionAnswer(q, custom) : null;
   const currentAnswer = customAnswer ?? (Array.isArray(selection) ? selection.length ? selection : null : typeof selection === "string" && selection.length ? selection : null);
-  const submitCurrent = () => { if (currentAnswer !== null) submit({ ...draft.getSnapshot().answers, [q.id]: currentAnswer }); };
+  const submitCurrent = () => { if (draft && currentAnswer !== null) submit({ ...draft.getSnapshot().answers, [q.id]: currentAnswer }); };
   const statusLabel = resolved
     ? t("cards.status.answered")
     : status === "expired"
@@ -347,15 +363,16 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const customField = {
     ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => { editor.current = element; },
     disabled: response.disabled, value: custom,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => draft.setCustom({ custom: event.target.value, question: q }),
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => draft?.setCustom({ custom: event.target.value, question: q }),
     placeholder: customPlaceholder, "aria-label": customPlaceholder, className: "question-custom-editor",
   };
   const revealCustom = () => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     // Keep reveal and focus in this explicit tap, so mobile keyboards may open.
     flushSync(() => draft.showCustom());
     editor.current?.focus({ preventScroll: true });
   };
+  const dismissible = pending && !!request && (request.responseCapability?.type === "message" || (item.responseMode === "message" && !request.responseCapability));
   const multiple = questions.length > 1;
   const showFooter = (multiple && (pending || resolved)) || (pending && q.multiSelect === true);
   const last = activeStep === questions.length - 1;
@@ -368,7 +385,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
       {pending && <RequestSeal kind="question" status={statusLabel} className="mb-2" />}
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
-        {pending && request?.responseCapability?.type === "message" && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), true)} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
+        {dismissible && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), true)} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
       </div>
       {resolved && <span className="sr-only">{t("cards.status.answered")}</span>}
       {!pending && !resolved && <p className="question-terminal-status">{statusLabel}</p>}
@@ -398,7 +415,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
       {showFooter && <div className="question-card-footer">
         {multiple && <div role="status" className="question-progress" aria-label={t("cards.question.stepAria", { current: activeStep + 1, total: questions.length })}><span className="question-step-label">{t("cards.question.stepProgress", { current: activeStep + 1, total: questions.length })}</span>{questions.map((question, index) => <span key={question.id} aria-hidden="true" className="question-progress-dot" data-active={index === activeStep} />)}</div>}
         <div className="question-navigation-actions">
-          {pending && activeStep > 0 && <Pill variant="soft" className="question-navigation" disabled={response.disabled} onClick={() => draft.back({ question: q, previousQuestion: questions[step - 1] })}>{t("common.back")}</Pill>}
+          {pending && activeStep > 0 && <Pill variant="soft" className="question-navigation" disabled={response.disabled} onClick={() => draft?.back({ question: q, previousQuestion: questions[step - 1] })}>{t("common.back")}</Pill>}
           {pending && <Pill className="question-navigation" disabled={response.disabled || currentAnswer === null} onClick={submitCurrent}>{last ? t("common.done") : t("common.next")}</Pill>}
           {resolved && <>
             <Pill variant="soft" className="question-navigation" disabled={activeStep === 0} onClick={() => setReviewStep(activeStep - 1)}>{t("common.back")}</Pill>
@@ -672,7 +689,8 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
         footer={onAsk && threadId ? (
           <ResourceComposer
             title={title}
-            draftKey={JSON.stringify([threadId, entry.artifactPath ?? entry.attachmentId])}
+            // Keyed by file, so a revision spelled with other case or slashes keeps an unsent draft.
+            draftKey={JSON.stringify([threadId, entry.artifactPath ? hostPathKey(entry.artifactPath) : entry.attachmentId])}
             onAsk={onAsk}
           />
         ) : undefined}

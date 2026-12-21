@@ -4,8 +4,9 @@ import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Triangl
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
+import { hasBlockingOverlay } from "./optionalView";
 import { useVoiceSettings } from "./voiceSettings";
-import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
+import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voicePrefs";
 import { isIOSWebKit, logDictation, shouldProbeMicrophoneForBrowserSpeech, startBrowserDictation, type BrowserDictationHandle, type DictationEndReason, type DictationEngineId } from "../lib/browserDictation";
 import type { Recording } from "../lib/t3Speech";
 import type { LiveDictation } from "../lib/cloudLive";
@@ -14,7 +15,7 @@ import { useReportLocalActivity } from "./ActivityAvatar";
 import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
 import { dispatchThread } from "../lib/t3";
 import { Outbox } from "./Outbox";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
 import type { Bot } from "../lib/types";
@@ -31,7 +32,7 @@ import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
+export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
@@ -244,8 +245,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   }, [setText]);
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const suppressEntryFocusRef = useRef(suppressEntryFocus);
+  suppressEntryFocusRef.current = suppressEntryFocus;
   useEffect(() => {
-    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
+    focus.onEntry(ta.current, { blocked: Boolean(suppressEntryFocusRef.current?.()) || composerBlocked(ta.current) || hasBlockingOverlay() });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {

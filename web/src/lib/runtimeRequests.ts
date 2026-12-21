@@ -29,9 +29,29 @@ function decision(value: unknown): ApprovalDecision | undefined {
   }
 }
 
-export function findRequest(reqs: Record<string, RuntimeRequest>, requestId: unknown) {
+export function findRequest(
+  reqs: Record<string, RuntimeRequest>,
+  requestId: unknown,
+  options?: { item?: Pick<TurnItem, "id" | "type" | "runId">; claimed?: ReadonlySet<string> },
+) {
   if (typeof requestId !== "string" || !requestId) return undefined;
-  return reqs[requestId] ?? Object.values(reqs).find((r) => r.id.endsWith(requestId) || requestId.endsWith(r.id));
+  const exact = reqs[requestId];
+  if (exact) return exact;
+  const item = options?.item;
+  const claimed = options?.claimed;
+  const matches = Object.values(reqs).filter((r) => {
+    if (claimed?.has(r.id)) return false;
+    if (!r.id.endsWith(`:${requestId}`) && !requestId.endsWith(`:${r.id}`)) return false;
+    if (item) {
+      if (item.type === "user_input_request" && r.kind && r.kind !== "user_input") return false;
+      if (item.type === "approval_request" && r.kind === "user_input") return false;
+      const rec = record(r);
+      if (typeof rec?.turnItemId === "string" && rec.turnItemId && rec.turnItemId !== item.id) return false;
+      if (typeof rec?.runId === "string" && rec.runId && typeof item.runId === "string" && item.runId && rec.runId !== item.runId) return false;
+    }
+    return true;
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** The chat entry of the card a request link names (an approval, question, secret or T3 card), once it is loaded. */
@@ -49,9 +69,25 @@ export function requestStatus(item: TurnItem, request?: RuntimeRequest): Request
   if (request && request.status !== "pending") return request.status;
   // Terminal turn items must not become actionable if a request snapshot lags.
   if (item.status === "cancelled" || item.status === "expired") return item.status;
+  // Asynchronous message-mode questions complete their turn item immediately so the agent can
+  // keep working, while their RuntimeRequest stays pending until answered or dismissed.
+  // Require an exact requestId match so a historical completed question can never bind to a
+  // different provider's pending request via suffix fallback.
+  const asyncMessageQuestion =
+    item.type === "user_input_request" &&
+    item.status === "completed" &&
+    item.questionAnswer == null &&
+    typeof item.requestId === "string" &&
+    item.requestId.length > 0 &&
+    request?.id === item.requestId &&
+    request.status === "pending" &&
+    (request.responseCapability?.type === "message" || item.responseMode === "message");
+  if (asyncMessageQuestion) {
+    return request.responseCapability?.type === "not_resumable" ? "unavailable" : "pending";
+  }
   if (item.status === "completed") return "resolved";
   if (request?.responseCapability?.type === "not_resumable") return "unavailable";
-  return item.status === "waiting" || item.status === "running" ? "pending" : "unavailable";
+  return item.status === "pending" || item.status === "waiting" || item.status === "running" ? "pending" : "unavailable";
 }
 
 export function approvalDecision(item: TurnItem, request?: RuntimeRequest): ApprovalDecision | undefined {

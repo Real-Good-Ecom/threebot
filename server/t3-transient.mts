@@ -112,3 +112,6 @@ export const t3CauseHas = (error: unknown, names: string[]) => {
   };
   return has((error as { cause?: unknown })?.cause);
 };
+
+/** Require two confirmed absences at least a minute apart before abandoning a reserved thread. */
+export const THREAD_GONE_AFTER_MS = 60_000;

@@ -17,6 +17,20 @@ export function canJoinRooms(bot: Pick<Bot, "adopted" | "allowInRooms">): boolea
   return !bot.adopted || bot.allowInRooms === true;
 }
 
+/** A missing flag is legacy only on a recognizable descriptor for this machine. */
+export function roomFreshContext(environment: string, descriptor: unknown): boolean | null {
+  if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) return null;
+  const { environmentId, capabilities } = descriptor as Record<string, unknown>;
+  if (typeof environmentId !== "string" || !environmentId.trim()) return null;
+  if (environment !== "local" && environmentId !== environment) return null;
+  if (capabilities === undefined) return false;
+  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return null;
+  const prototype = Object.getPrototypeOf(capabilities);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const flag = (capabilities as Record<string, unknown>).freshContext;
+  return flag === undefined ? false : typeof flag === "boolean" ? flag : null;
+}
+
 export function createGatewayRooms({
   rooms,
   environmentPool,
@@ -24,7 +38,6 @@ export function createGatewayRooms({
   listBots,
   getBot,
   launchDefaults,
-  freshContext,
   sendPush,
   maskText,
   teamMode = false,
@@ -43,7 +56,6 @@ export function createGatewayRooms({
   listBots: () => Promise<Bot[]>;
   getBot: (slug: string) => Promise<Bot | null>;
   launchDefaults: () => Promise<LaunchDefaults>;
-  freshContext: () => Promise<boolean>;
   sendPush: (payload: PushPayload) => Promise<unknown>;
   maskText?: (text: string) => string;
   teamMode?: boolean;
@@ -100,12 +112,18 @@ export function createGatewayRooms({
       avatarImage: (bot.avatarImage as string | null | undefined) ?? null,
       avatarPetdex: (bot.avatarPetdex as string | null | undefined) ?? null,
       avatarAnimation: (bot.avatarAnimation as string | null | undefined) ?? null,
+      environmentId: bot.activeEnvironmentId ?? bot.environmentId,
       projectId: bot.projectId,
       mainThreadId: bot.mainThreadId,
       model: bot.model,
     })),
     launch: launchDefaults,
-    freshContext,
+    freshContext: async (environment) => roomFreshContext(environment, await environmentPool.descriptor(environment, 0)),
+    // Reset must use the machine it checked, even if routing changes during an RPC retry.
+    rpcForEnvironment: (environment) => ({
+      call: (tag, payload) => environmentPool.call(environment, tag, payload),
+      dispatch: (command) => environmentPool.dispatch(environment, command),
+    }),
     maskText,
     teamMode,
     teamConfig,

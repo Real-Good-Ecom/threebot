@@ -103,6 +103,30 @@
     })).sort((a, b) => b.share - a.share);
   }
 
+  /** The page's key findings, from complete days only: every token counted, how many days that covers, and the
+   * lab with the most tokens over the last 7 calendar days with its share. Nulls when there is nothing to say. */
+  function findings(data) {
+    const d = data && typeof data === "object" ? data : {};
+    const sumOf = (r) => LAB_SERIES.reduce((acc, s) => acc + num(r.tokens && r.tokens[s.key]), 0);
+    const days = (Array.isArray(d.days) ? d.days : []).filter((r) => r && isDay(r.day) && r.day !== d.partialDay && sumOf(r) > 0);
+    const totalTokens = days.reduce((acc, r) => acc + sumOf(r), 0);
+    const latestDay = days.length ? days[days.length - 1].day : null;
+    const week = inRange(days, 7, latestDay);
+    const weekTotal = week.reduce((acc, r) => acc + sumOf(r), 0);
+    const leader = LAB_SERIES.map((s) => ({ ...s, total: week.reduce((acc, r) => acc + num(r.tokens && r.tokens[s.key]), 0) }))
+      .sort((a, b) => b.total - a.total)[0];
+    return {
+      totalTokens: Number.isFinite(totalTokens) && totalTokens > 0 ? totalTokens : null,
+      days: days.length,
+      firstDay: days.length ? days[0].day : null,
+      latestDay,
+      weekFrom: week.length ? week[0].day : null,
+      leader: leader && weekTotal > 0 && Number.isFinite(weekTotal)
+        ? { key: leader.key, label: leader.label, color: leader.color, share: (100 * leader.total) / weekTotal }
+        : null,
+    };
+  }
+
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const svgEl = (tag, attrs, text) => {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -321,7 +345,7 @@
   }
 
   const lede = (metric) => metric === "tokens" ? "total tokens (input + output)" : metric === "output" ? "output tokens" : "model turns";
-  const api = { LOGOS, LAB_SERIES, OS_SERIES, ARCH_SERIES, clean, inRange, parse, ranking, fmtDay, fmtVal, lede, createPanel, bindTabs, load };
+  const api = { LOGOS, LAB_SERIES, OS_SERIES, ARCH_SERIES, clean, inRange, parse, ranking, findings, fmtDay, fmtVal, lede, createPanel, bindTabs, load };
   if (typeof module === "object" && module.exports) module.exports = api;
   if (typeof window === "object") window.ThreebotStats = api;
 })();

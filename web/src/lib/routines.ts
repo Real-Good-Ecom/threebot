@@ -1,11 +1,28 @@
 import { environmentT3, uuid } from "./t3";
 import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
-import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
-import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
+import type { Bot, ModelSelection, ScheduledTask } from "./types";
+import { chatModelFrom, nonempty, record, reportedRoutineRunStatus, string, threadMode, type ThreadMode } from "./routineBasics";
+export { chatModelFrom, isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode, type RoutineHistoryRow, type ScheduledRunStatusFields, type ThreadMode } from "./routineBasics";
 import type { GateTestResult } from "../../../shared/routine-advanced.mts";
-export { isRoutineRunning, reportedRoutineRunStatus, type ScheduledRunStatusFields } from "../../../shared/routine-status.mts";
+
+/**
+ * True when a one-shot routine has already run, disabled itself, and has nothing actionable left
+ * (not running/queued, not blocked, not failed, and not needing attention) so the Routines tab
+ * can tuck it under the collapsed Completed disclosure.
+ */
+export function isCompletedOneShotRoutine(
+  task: Pick<ScheduledTask, "schedule" | "enabled" | "runCount" | "lastRunAt" | "lastRunStatus" | "lastRunQueued" | "lastRunInProgress" | "blockedByPolicy">,
+  options: { actionable?: boolean } = {},
+): boolean {
+  if (task.schedule.type !== "once" || task.enabled) return false;
+  if (!((task.runCount ?? 0) > 0 || Boolean(task.lastRunAt))) return false;
+  if (options.actionable || task.blockedByPolicy) return false;
+  const reported = reportedRoutineRunStatus(task);
+  if (reported === "queued" || reported === "running" || task.lastRunStatus === "failed") return false;
+  return true;
+}
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
 export type WebhookFilter = { path: string; op: "exists" } | { path: string; op: "equals" | "notEquals" | "startsWith"; value: string } | { path: string; op: "in"; value: string[] };
@@ -16,19 +33,14 @@ export type RoutineCreationSource = "web" | "mobile" | "mcp" | "provider" | "ser
 export type RoutineModelRef = { instanceId: string; model: string };
 export type RoutineTask = Omit<ScheduledTask, "schedule"> & { schedule: RoutineSchedule; workspaceStrategy: WorkspaceStrategy; modelSelection: ModelSelection; runtimeMode: "approval-required" | "auto-accept-edits" | "full-access" | "auto"; interactionMode: "default" | "plan"; createdBy?: RoutineActor; creationSource?: RoutineCreationSource; lastRunError?: string | null; webhook?: { path: string; url: string | null; hasSecret: boolean }; fallbackModels?: RoutineModelRef[]; gateScript?: string };
 export type RoutineInput = Pick<RoutineTask, "title" | "prompt" | "enabled" | "schedule" | "projectId" | "threadId" | "workspaceStrategy" | "modelSelection" | "runtimeMode" | "interactionMode"> & { threadMode?: ThreadMode; id?: string; requireExisting?: boolean; commandId: string; createdBy: RoutineActor; creationSource: RoutineCreationSource; fallbackModels?: RoutineModelRef[]; gateScript?: string | null };
-export type ThreadMode = NonNullable<ScheduledTask["threadMode"]>;
+
 /** The id prefix of a conversation Threebot started for a routine of its own. */
 export const ROUTINE_THREAD_PREFIX = "threebot-routine:";
 /** Where T3 will run it: the Bot's chat, a conversation of its own, or one it creates on the first (or every) run. */
 export type RoutineDestination = "chat" | "own" | "own-pending" | "new-thread";
 /** As T3 reads it: servers before thread modes omit it, and their bound tasks continue the conversation. */
-export function threadMode(task: Pick<ScheduledTask, "threadId" | "threadMode">): ThreadMode { return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue"); }
-const record = (v: unknown): Record<string, unknown> => {
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("Incomplete routine data; reconnect before editing.");
-  return Object.fromEntries(Object.entries(v));
-};
-const string = (v: unknown): string => { if (typeof v !== "string") throw new Error("Invalid routine field"); return v; };
-const nonempty = (v: unknown): string => { const s = string(v).trim(); if (!s) throw new Error("A value is required"); return s; };
+
+
 function integer(v: unknown, min: number, max = Number.MAX_SAFE_INTEGER) { if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) throw new Error(`Enter a whole number from ${min} to ${max}`); return v; }
 function optionalString(v: unknown) { return v === undefined ? undefined : string(v); }
 function parseWorkspace(v: unknown): WorkspaceStrategy {
@@ -193,9 +205,6 @@ export function routineScheduleSame(left: RoutineScheduleInput, right: RoutineSc
   return key(left) === key(right);
 }
 /** The model a Bot's chat runs on, wherever the block shows it. */
-export function chatModelFrom(bot: Bot, thread: ThreadShell | undefined, project: ProjectShell | undefined): ModelSelection | null {
-  return thread?.modelSelection ?? project?.defaultModelSelection ?? bot.model ?? null;
-}
 export function chatModelSelection(bot: Bot): ModelSelection | null {
   const state = useApp.getState();
   return chatModelFrom(bot, bot.mainThreadId ? state.threads[botScopedKey(bot, bot.mainThreadId)] : undefined, bot.projectId ? state.projects[botScopedKey(bot, bot.projectId)] : undefined);
@@ -310,16 +319,6 @@ export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto
 export function displayTimezone(value: string) { const zone = value === "auto" || value === "" ? Intl.DateTimeFormat().resolvedOptions().timeZone : value; try { new Intl.DateTimeFormat([], { timeZone: zone }); return zone; } catch { return Intl.DateTimeFormat().resolvedOptions().timeZone; } }
 export function routineDate(at: string, zone: string) { return new Date(at).toLocaleString([], { timeZone: displayTimezone(zone), timeZoneName: "short" }); }
 export function dispatchStatus(status?: string | null) { return status === "succeeded" ? "Dispatched" : status === "failed" ? "Dispatch failed" : status === "running" ? "Dispatching" : "No dispatch yet"; }
-export type RoutineHistoryRow = { id: string; taskId: string; at: string; status: string; trigger: string; threadId: string | null; runId: string | null; source: "execution" | "dispatch" | "delivery" };
-export async function routineHistory(id: string, signal: AbortSignal): Promise<{ rows: RoutineHistoryRow[]; observingSince: string; incomplete: boolean; observing: boolean; consecutiveFailures?: number }> {
-  const response = await fetch(`/api/routine-history?task=${encodeURIComponent(id)}`, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error(response.status === 404 ? "Recorded history is not available on this gateway yet." : "Couldn't read recorded history");
-  const r = record(await response.json());
-  if (!Array.isArray(r.rows) || typeof r.incomplete !== "boolean") throw new Error("Invalid routine history");
-  // The gateway counts its own rows; a gateway that predates the count leaves the field out.
-  const consecutiveFailures = validFailureCount(r.consecutiveFailures);
-  return { observingSince: string(r.observingSince), incomplete: r.incomplete, observing: r.observing === true, ...(consecutiveFailures === undefined ? {} : { consecutiveFailures }), rows: r.rows.map((v) => { const row = record(v); if (row.source !== "execution" && row.source !== "dispatch" && row.source !== "delivery") throw new Error("Invalid history source"); return { id: nonempty(row.id), taskId: nonempty(row.taskId), at: string(row.at), status: string(row.status), trigger: string(row.trigger), threadId: row.threadId === null ? null : string(row.threadId), runId: row.runId === null ? null : string(row.runId), source: row.source }; }) };
-}
 /** The Bot's note lives on this machine only when the machine it runs on is this one. */
 export function isLocalBot(bot: Pick<Bot, "activeEnvironmentId" | "environmentId">, machines: { environmentId: string; local: boolean }[] | null | undefined): boolean {
   const activeId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";

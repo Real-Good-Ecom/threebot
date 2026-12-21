@@ -197,7 +197,11 @@ test('the landing page ships an interactive Model Picker with latest Claude, Cod
 
 test('the roadmap page shows upcoming Soon™ work and dated shipped releases with live stars', () => {
   const html = read('roadmap/index.html');
-  const statuses = Array.from(html.matchAll(/<article\b[^>]*data-status="([^"]+)"/g), (match) => match[1]);
+  // Reject noncanonical row markup (e.g. single-quoted data-status) so nothing slips past the counter or guards.
+  const allArticles = [...html.matchAll(/<article\b[^>]*>/g)];
+  const rows = [...html.matchAll(/<article class="rm-row([^"]*)" data-status="(upcoming|shipped)">/g)];
+  assert.equal(rows.length, allArticles.length, 'every roadmap <article> uses canonical double-quoted class="rm-row..." data-status="upcoming|shipped"');
+  const statuses = rows.map((match) => match[2]);
   for (const filter of ['all', 'upcoming', 'shipped']) {
     const count = statuses.filter((status) => filter === 'all' || status === filter).length;
     assert.ok(count > 0);
@@ -214,7 +218,6 @@ test('the roadmap page shows upcoming Soon™ work and dated shipped releases wi
   has(html, /<span data-star-count>\d+(?:\.\d+)?[KMBT]?<\/span>/, 'roadmap star badge');
   has(html, /https:\/\/api\.github\.com\/repos\/swk-tools\/threebot["']/, 'roadmap live star fetch');
   // The timeline draws its spine from the first row to the last: one is-first (the first upcoming item), one is-last (v0.1.0).
-  const rows = [...html.matchAll(/<article class="rm-row([^"]*)" data-status="([^"]+)"/g)];
   assert.deepEqual(rows.filter((r) => /is-first/.test(r[1])).map((r) => r.index), [rows[0].index]);
   assert.deepEqual(rows.filter((r) => /is-last/.test(r[1])).map((r) => r.index), [rows.at(-1)?.index]);
   assert.equal(rows[0][2], 'upcoming');
@@ -238,15 +241,77 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
   assert.deepEqual([...recent.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)].map((m) => m[1]), notes.slice(0, 3));
   lacks(shipped + recent, /\*\*|\]\(|href="#"/, 'release rows render Markdown, not raw asterisks or link syntax');
   assert.ok(roadmap.includes(`"softwareVersion": "${currentVersion(repo)}"`) && landing.includes(`<b data-release-name>Threebot ${currentVersion(repo)}</b>`));
-  // What is next: the selector redesign looking for an owner, the sandboxed desktop and the standalone Hermes client.
-  for (const html of [roadmap, landing]) {
-    has(html, /Redesign the model &amp; effort selector[\s\S]*?issues\/365[\s\S]*?help wanted/, '#365 with help wanted');
-    has(html, /Sandboxed desktop per Bot[\s\S]*?one shared VM or one per Bot/, '#37 with VM sizing');
-    has(html, /Standalone Hermes gateway client[\s\S]*?pull\/316/, '#316');
+
+  // What is next: assert each Upcoming card individually with exact URL boundaries so wrong links cannot pass.
+  const upcomingCards = [...roadmap.matchAll(/<article class="rm-row[^"]*" data-status="upcoming">[\s\S]*?<\/article>/g)].map((m) => m[0]);
+  assert.equal(upcomingCards.length, 4, 'roadmap has 4 Upcoming cards');
+  const cardByHeading = (title: string) => {
+    const found = upcomingCards.find((card) => card.includes(`<h3>${title}</h3>`));
+    assert.ok(found, `roadmap Upcoming has card "${title}"`);
+    return found;
+  };
+  has(cardByHeading('Topics: several named conversations per Bot'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/443"[\s\S]*?@juavazmor/, 'roadmap #443');
+  has(cardByHeading('Sandboxed desktop per Bot'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/37"[\s\S]*?one shared VM or one per Bot/, 'roadmap #37');
+  has(cardByHeading('Standalone Hermes gateway client'), /href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/316"/, 'roadmap #316');
+  has(cardByHeading('Compact read-only Bot Details overview'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/335"/, 'roadmap #335');
+
+  const comingSoonStart = landing.indexOf('Coming Soon&trade;');
+  const recentStart = landing.indexOf('Recently shipped');
+  assert.ok(comingSoonStart >= 0 && recentStart > comingSoonStart, 'landing page has Coming Soon before Recently shipped');
+  const upcomingLanding = landing.slice(comingSoonStart, recentStart);
+  const comingSoonCards = [...upcomingLanding.matchAll(/<li class="rm-mini">[\s\S]*?<\/li>/g)].map((m) => m[0]);
+  assert.equal(comingSoonCards.length, 4, 'landing page has 4 Coming Soon cards');
+  has(comingSoonCards[0], /Topics: several named conversations per Bot[\s\S]*?@juavazmor[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/443"/, 'landing #443');
+  has(comingSoonCards[1], /Sandboxed desktop per Bot[\s\S]*?one shared VM or one per Bot[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/37"/, 'landing #37');
+  has(comingSoonCards[2], /Standalone Hermes gateway client[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/316"/, 'landing #316');
+  has(comingSoonCards[3], /Compact read-only Bot Details overview[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/335"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/labels\/help%20wanted"[^>]*>help wanted<\/a>/, 'landing #335');
+
+  const upcomingRoadmap = upcomingCards.join('\n');
+  for (const [label, html] of [['roadmap Upcoming', upcomingRoadmap], ['landing Coming Soon', upcomingLanding]] as const) {
+    lacks(html, /Redesign the model &amp; effort selector|issues\/365(?=["'#\s/]|$)/, `${label}: #365 shipped in v0.1.56`);
+    lacks(html, /Filter project tasks by owner/, `${label}: Projects owner filter shipped in v0.1.56`);
+    lacks(html, /1Password as an optional Vault source/, `${label}: 1Password shipped in v0.1.62`);
+    lacks(html, /Keyboard shortcuts cheat sheet modal|issues\/528(?=["'#\s/]|$)|pull\/531(?=["'#\s/]|$)/, `${label}: #528 shipped in v0.1.63`);
+    lacks(html, /Export a Bot or Room conversation as Markdown|issues\/529(?=["'#\s/]|$)/, `${label}: #529 shipped in v0.1.63`);
+    lacks(html, /Collapse completed one-shot routines|issues\/530(?=["'#\s/]|$)/, `${label}: #530 shipped in v0.1.63`);
   }
-  has(roadmap, /Filter project tasks by owner[\s\S]*?issues\/335/, '#335');
-  lacks(roadmap, /1Password as an optional Vault source/, '1Password shipped in v0.1.62');
   lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
+
+  // Guard against drift: no issue or PR shipped in ROADMAP.md or release-notes/ (or known-shipped history) may stay in Upcoming.
+  const roadmapMd = readFileSync(repo + 'ROADMAP.md', 'utf8').replace(/\r\n?/g, '\n');
+  const shippedMdStart = roadmapMd.indexOf('## Recently shipped');
+  const howShipStart = roadmapMd.indexOf('## How changes ship');
+  assert.ok(shippedMdStart >= 0 && howShipStart > shippedMdStart, 'ROADMAP.md has Recently shipped before How changes ship');
+  const shippedMd = roadmapMd.slice(shippedMdStart, howShipStart);
+  const upcomingMd = roadmapMd.slice(0, shippedMdStart);
+  // Durable shipped issue IDs whose release-notes file only names their PR (survives ROADMAP.md rolling its 10-release window).
+  const shippedNumbers = new Set<string>(['365', '506']);
+  for (const [, id] of shippedMd.replace(/\btoward\s+\[#\d+\]\([^)]*\)/gi, '').matchAll(/github\.com\/swk-tools\/threebot\/(?:issues|pull)\/(\d+)/g)) {
+    shippedNumbers.add(id);
+  }
+  for (const ver of notes) {
+    const note = readFileSync(`${repo}release-notes/v${ver}.md`, 'utf8').replace(/\r\n?/g, '\n').replace(/\btoward\s+#\d+\b/gi, '');
+    for (const [, id] of note.matchAll(/#(\d+)\b/g)) shippedNumbers.add(id);
+  }
+  for (const known of ['365', '348', '370', '373', '381', '506', '515', '528', '529', '530']) {
+    assert.ok(shippedNumbers.has(known), `shipped-item extractor covers #${known}`);
+  }
+  for (const [label, html] of [['roadmap/index.html', upcomingRoadmap], ['index.html', upcomingLanding]] as const) {
+    for (const [, kind, id] of html.matchAll(/github\.com\/swk-tools\/threebot\/(issues|pull)\/(\d+)/g)) {
+      assert.ok(!shippedNumbers.has(id), `${label} Upcoming still links shipped ${kind}/${id}`);
+    }
+    for (const [, urlId, textId] of html.matchAll(/href="https:\/\/github\.com\/swk-tools\/threebot\/(?:issues|pull)\/(\d+)"[^>]*>(?:PR\s+)?#(\d+)<\/a>/g)) {
+      assert.equal(urlId, textId, `${label} Upcoming link #${textId} points to /${urlId}`);
+    }
+  }
+  // Check every link anywhere in ROADMAP.md above Recently shipped, ignoring explicit historical "shipped in [#N]" context (e.g. #370 on #335).
+  const activeUpcomingMd = upcomingMd.replace(/\bshipped in \[#\d+\]\([^)]*\)/gi, '');
+  for (const [, kind, id] of activeUpcomingMd.matchAll(/github\.com\/swk-tools\/threebot\/(issues|pull)\/(\d+)/g)) {
+    assert.ok(!shippedNumbers.has(id), `ROADMAP.md still lists shipped ${kind}/${id} above Recently shipped`);
+  }
+  for (const ref of ['issues/443', 'issues/335', 'pull/316', 'issues/37']) {
+    has(upcomingMd, new RegExp(`https://github\\.com/swk-tools/threebot/${ref}\\)`), `ROADMAP.md links ${ref}`);
+  }
 });
 
 test('every call to action offers Download and the GitHub source', () => {
@@ -613,6 +678,110 @@ test('every page in the sitemap has a search title and description that fit a se
     assert.ok(description.length >= 80 && description.length <= 170, `/${path} description is ${description.length} characters`);
     // A complete sentence, never one clipped mid-word with an ellipsis.
     assert.ok(/[.!?]$/.test(description) && !/(…|\.\.\.)$/.test(description), `/${path} description ends a sentence: "${description}"`);
+  }
+});
+
+test('high-intent guides answer their own FAQ, and every FAQPage matches the questions on the page', () => {
+  const graphOf = (html: string) => jsonLd(html).flatMap((doc) => doc['@graph'] ?? [doc]);
+  const shown = (html: string, name: string) => [name, name.replace(/&/g, '&amp;').replace(/'/g, '&#39;')].some((text) => html.includes(`>${text}</h3>`) || html.includes(`>${text}</h2>`));
+  const expected: Record<string, number> = {
+    'cloudflare-access': 5, mcp: 4, 'existing-subscriptions': 7, 'home-server-routines': 7, 'multi-provider-fallback': 5,
+    'phone-access': 5, 'github-daily-digest': 4,
+  };
+  for (const [slug, count] of Object.entries(expected)) {
+    const faq = graphOf(read(`docs/${slug}/index.html`)).find((node) => node['@type'] === 'FAQPage');
+    assert.equal(faq?.mainEntity.length, count, `${slug} FAQPage`);
+  }
+  // Whichever page carries FAQPage data, each question is shown on the page with a plain-text answer.
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1]).filter((path) => path === '' || path.endsWith('/'));
+  let checked = 0;
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    for (const faq of graphOf(html).filter((node) => node['@type'] === 'FAQPage')) {
+      checked++;
+      for (const { name, acceptedAnswer } of faq.mainEntity) {
+        assert.ok(shown(html, name), `/${path} shows "${name}"`);
+        assert.ok(acceptedAnswer.text.length > 40 && !/[`*<>]|\]\(/.test(acceptedAnswer.text), `/${path} answer to "${name}" is plain text`);
+      }
+    }
+  }
+  assert.ok(checked >= 10, 'FAQPage data on the guides, comparisons, stats and the landing page');
+});
+
+test('the multi-provider fallback guide is published, findable and linked from its neighbours', () => {
+  const url = 'https://threebot.dev/docs/multi-provider-fallback/';
+  const page = read('docs/multi-provider-fallback/index.html');
+  has(page, /<title>Route Bots Across Claude, Codex &amp; Gemini With Fallback Chains<\/title>/, 'title');
+  has(page, /<h1>Route self-hosted AI Bots across Claude, Codex, Gemini and local models<\/h1>/, 'heading');
+  has(page, /<link rel="canonical" href="https:\/\/threebot\.dev\/docs\/multi-provider-fallback\/" \/>/, 'canonical');
+  has(page, /<h2 id="short-answer">Short answer<\/h2>/, 'leads with a short answer');
+  assert.ok(read('sitemap.xml').includes(`<loc>${url}</loc>`), 'sitemap');
+  assert.ok(read('llms.txt').includes(`[Route self-hosted AI Bots across Claude, Codex, Gemini and local models](${url})`), 'llms.txt');
+  assert.ok(read('llms-full.txt').includes(`- Web URL: ${url}`) && read('llms-full.txt').includes(`See ${url}.`), 'llms-full.txt carries and answers it');
+  assert.ok(read('docs/index.html').includes('href="/docs/multi-provider-fallback/"'), 'the docs hub links it');
+  const guide = readFileSync(repo + 'docs/multi-provider-fallback.md', 'utf8');
+  for (const fact of ['up to **6 models** from up to **3 providers**', 'Two accounts on one provider count as one provider', 'Backup model', 'freshSession', '200 lines or 8,000 characters', 'Zero-Token Gate Script']) {
+    assert.ok(guide.includes(fact), `the guide states ${fact}`);
+  }
+  assert.ok(!/\b9\d ?%|90%\+/.test(guide), 'no cache hit rate the public data does not measure');
+  for (const doc of ['existing-subscriptions.md', 'harnesses.md']) {
+    assert.ok(readFileSync(repo + 'docs/' + doc, 'utf8').includes('(multi-provider-fallback.md)'), `${doc} links the guide`);
+  }
+  assert.ok(read('stats/index.html').includes('href="/docs/multi-provider-fallback/"'), '/stats/ links the guide');
+});
+
+test('every docs, comparison, catalog, roadmap and stats page offers Quick install in its header, pointing at an install box on the page', () => {
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1])
+    .filter((path) => /^(docs|vs|catalog|roadmap|stats)\//.test(path));
+  assert.ok(pages.length >= 30, 'docs, comparisons, catalog, roadmap and stats');
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    const nav = html.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
+    const pills = [...nav.matchAll(/<a class="btn sm (?:soft|ghost) qi" href="#([a-z-]+)" data-quick-install><span class="qi-long">Quick install<\/span><span class="qi-short">Install<\/span><\/a>/g)];
+    assert.equal(pills.length, 1, `/${path} has one Quick install pill in its header`);
+    assert.equal(html.split('data-quick-install').length - 1, 1, `/${path} has no other Quick install`);
+    const target = pills[0][1];
+    if (path.startsWith('vs/')) {
+      assert.equal(target, 'install', `/${path} jumps to its install section`);
+      has(html, /<section id="install"[^>]*>[\s\S]*?<code>curl -fsSL https:\/\/threebot\.dev\/install\.sh \| sh<\/code>/, `/${path} install section`);
+    } else {
+      assert.equal(target, 'install-box', `/${path} jumps to the install box`);
+      has(html, /<aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">/, `/${path} install box carries the id`);
+    }
+  }
+  const css = read('img/install-box.css');
+  has(css, /\.qi-short \{ display: none; \}[\s\S]*@media \(max-width: 960px\) \{\s*\.qi-long \{ display: none; \}\s*\.qi-short \{ display: inline; \}/, 'install-box.css swaps to the short label on small phones');
+  has(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ib:target \{ animation: none;/, 'the arrival highlight respects reduced motion');
+  has(read('vs/vs.css'), /\.qi-short \{ display: none; \}/, 'vs.css styles the pill');
+  // The pill is a plain same-page link: count.js only counts links to the home page's #install, so it adds no event.
+  const box = read('img/install-box.js');
+  assert.equal(box.match(/threebotCount/g)?.length, 2, 'the box still reports only install_copy');
+});
+
+test('every sitemap page loads count.js, parses its structured data and links no swk.tools address', () => {
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1]).filter((path) => path === '' || path.endsWith('/'));
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    assert.equal(html.split('<script src="/welcome/img/count.js" defer></script>').length - 1, 1, `/${path} loads count.js once`);
+    const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.ok(blocks.length >= 1, `/${path} has structured data`);
+    for (const [, json] of blocks) assert.doesNotThrow(() => JSON.parse(json), `/${path} JSON-LD parses`);
+    assert.ok(!/https?:\/\/[^"'\s<>]*swk\.tools/.test(html), `/${path} links no swk.tools address`);
+  }
+  // The only swk.tools address on the public site is count.js's own collector.
+  const count = read('img/count.js');
+  assert.deepEqual([...count.matchAll(/https?:\/\/[^"'\s]*swk\.tools[^"'\s]*/g)].map((m) => m[0]), ['https://events.swk.tools/v1/count']);
+});
+
+test('the README links the live stats and the top guides and comparisons', () => {
+  const readme = readFileSync(repo + 'README.md', 'utf8');
+  const bar = readme.slice(0, readme.indexOf('![The ball looking over'));
+  has(bar, /<a href="https:\/\/threebot\.dev\/stats\/">Live Stats<\/a>/, 'top link bar');
+  has(bar, /<a href="https:\/\/threebot\.dev\/stats\/"><img src="https:\/\/img\.shields\.io\/badge\/[^"]*style=flat-square" alt="Open telemetry: live stats" \/><\/a>/, 'flat-square badge');
+  const guides = readme.slice(readme.indexOf('## Guides & comparisons'), readme.indexOf('## Find your way around'));
+  assert.ok(readme.indexOf('## Run it') < readme.indexOf('## Guides & comparisons'), 'right after Run it');
+  for (const url of ['https://threebot.dev/vs/openclaw/', 'https://threebot.dev/docs/existing-subscriptions/', 'https://threebot.dev/docs/multi-provider-fallback/', 'https://threebot.dev/docs/home-server-routines/', 'https://threebot.dev/docs/cloudflare-access/']) {
+    assert.ok(guides.includes(`](${url})`), `README guides list links ${url}`);
   }
 });
 

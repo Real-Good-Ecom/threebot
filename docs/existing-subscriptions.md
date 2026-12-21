@@ -52,7 +52,7 @@ A routine can list up to **6 models** across up to **3 provider families**, for 
 - A stop you asked for, a refused permission or an unknown error is never retried.
 - Every decision is recorded and shown under the routine as **Last failover**.
 
-Before sending a chat message, Threebot also checks T3 Code's usage windows: if the Bot's account is used up and the backup's isn't, the message goes straight to the backup. Full rules: [Routines → Fallback Model Chains](routines.md#fallback-model-chains).
+Before sending a chat message, Threebot also checks T3 Code's usage windows: if the Bot's account is used up and the backup's isn't, the message goes straight to the backup. Full rules: [Routines → Fallback Model Chains](routines.md#fallback-model-chains). To decide which plan does which work, see [Route Bots across Claude, Codex, Gemini and local models](multi-provider-fallback.md).
 
 ## What stays on your machine
 
@@ -73,6 +73,10 @@ Before sending a chat message, Threebot also checks T3 Code's usage windows: if 
 
 No. Sign in to each provider with the account that holds your subscription, and T3 Code runs the provider's own harness with that sign-in. API keys work too if you prefer pay-as-you-go billing.
 
+### Which plans work: Claude Pro or Max, ChatGPT Plus or Pro, Google AI Pro or Ultra?
+
+Any plan the provider's own agent accepts. Claude Pro, Max and Team plans run through Claude Code, ChatGPT Plus, Pro and Business plans through Codex, and Google AI plans through Antigravity. Each plan's own usage limits and terms apply.
+
 ### Does Threebot charge for AI usage?
 
 No. Threebot is free and MIT-licensed, with no account, paid tier or markup. You pay only your existing provider plans, or nothing with local models.
@@ -80,6 +84,10 @@ No. Threebot is free and MIT-licensed, with no account, paid tier or markup. You
 ### Can different Bots use different subscriptions?
 
 Yes. Each Bot has its own model, so one Bot can run on Claude, another on Codex and another on Gemini or a local model, all from the same Threebot.
+
+### Can I mix subscriptions with local models?
+
+Yes. A local model through Ollama is just another model in the picker, so one Bot can run locally while others use your plans, and a local model can be the last step of a routine's fallback chain.
 
 ### What happens when my plan runs out of usage?
 

@@ -29,3 +29,20 @@
   .ib { padding: 14px; }
   .ib-line { padding-left: 12px; }
 }
+
+/* The header's "Quick install" pill (markup: scripts/sync-docs.mts quickInstallLink): a link to this box. */
+.qi { margin-left: 4px; white-space: nowrap; }
+.qi-short { display: none; }
+@media (max-width: 960px) {
+  .qi-long { display: none; }
+  .qi-short { display: inline; }
+}
+/* Arriving from the pill (or any #install-box link) marks the box for a moment. */
+.ib:target { animation: ib-arrive 1.6s ease-out 1; }
+@keyframes ib-arrive {
+  0%, 35% { box-shadow: inset 0 0 0 1px #f2f0fb1f, 0 0 0 3px #A97EFE73; }
+  100% { box-shadow: inset 0 0 0 1px #f2f0fb1f, 0 0 0 3px #A97EFE00; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ib:target { animation: none; box-shadow: inset 0 0 0 1px #A97EFE73; }
+}

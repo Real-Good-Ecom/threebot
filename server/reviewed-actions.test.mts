@@ -159,12 +159,15 @@ test("an unconfirmed email or SMS stays final", async t => {
 });
 
 test("a Bot hears why its proposal was refused", async t => {
-  const { actions } = setup(t);
+  const { actions, bots } = setup(t);
   const tool = reviewTools(actions);
   const context = { botFor: async () => ({ slug: "home" }), auth: { botSlug: "home", legacy: false } };
   const propose = (args: object) => Promise.resolve(tool.call("threebot_propose_message", { threadId: "home", text: "Hi", ...args }, context));
   await assert.rejects(propose({ kind: "bot", to: "home" }), /your own chat/);
   await assert.rejects(propose({ kind: "bot", to: "nobody" }), /No visible Bot/);
+  // #555: another Bot record that still holds this chat is this chat too, never another Bot.
+  bots.push({ name: "Home copy", slug: "home-copy", environmentId: "local", mainThreadId: "home" } as Bot);
+  await assert.rejects(propose({ kind: "bot", to: "home-copy" }), /your own chat/);
   await assert.rejects(propose({ kind: "email", to: "not-an-address" }), /subject and valid addresses/);
   assert.equal(actions.list(source).actions.length, 0);
 });

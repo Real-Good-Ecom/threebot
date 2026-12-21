@@ -663,6 +663,6 @@ test("guide FAQs become plain-text FAQPage data, JSON-LD can't close its script,
   assert.equal(JSON.parse(ld.slice(ld.indexOf("\n") + 1, -10))["@graph"][0].headline, "T </script><b>");
   const page = "<header>\n    <!-- sync:install-box:start -->\n    stale\n    <!-- sync:install-box:end -->\n</header>";
   const synced = replaceMarkedBlock(page, "install-box", INSTALL_BOX_HTML);
-  assert.ok(synced.includes('    <aside class="ib" data-install-box') && !synced.includes("stale"));
+  assert.ok(synced.includes('    <aside class="ib" id="install-box" data-install-box') && !synced.includes("stale"));
   assert.ok(INSTALL_BOX_HTML.includes('href="https://github.com/swk-tools/threebot/releases/latest"') && INSTALL_BOX_HTML.includes('href="/#install"'));
 });

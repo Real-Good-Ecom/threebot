@@ -400,6 +400,18 @@ async function mountTranscript(view: "Chat" | "RoomView") {
   return { input, messages };
 }
 
+test("Room Markdown export participates in the responsive header actions row", async () => {
+  await mountTranscript("RoomView");
+  const header = host.querySelector(".chat-header");
+  const exportButton = header.querySelector('button[aria-label="Export Room as Markdown"]');
+  assert.ok(exportButton, "the Room export button exists");
+  const actions = exportButton.closest(".chat-header-actions");
+  assert.ok(actions, "the button uses the existing responsive header actions wrapper");
+  assert.equal(actions.parentElement, header);
+  assert.ok(exportButton.classList.contains("chat-actions"), "the button uses the mobile tap-target styling");
+  assert.ok(!exportButton.classList.contains("absolute"), "the button must not float over the Room title on mobile");
+});
+
 function touch(target: Element, phase: string, y: number, x = 120, fingers = 1) {
   const points = Array.from({ length: fingers }, (_, identifier) => ({ identifier, clientX: x, clientY: y }));
   const event = Object.assign(new window.Event("touch" + phase, { bubbles: true, cancelable: true }), {

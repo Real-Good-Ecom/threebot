@@ -1,6 +1,6 @@
 import { shortToolName } from "./botMessages";
 import type { TurnItem } from "./types";
-import { workspaceFileKind, workspaceFilePath, workspaceLinkPath } from "./workspaceLinks";
+import { hostWorkspacePath, workspaceFileKind, workspaceLinkPath } from "./workspaceLinks";
 
 export type ToolCallCategory = "read" | "edit" | "command" | "search" | "tool";
 
@@ -863,41 +863,14 @@ export function safeImageSrc(value: unknown): string | null {
   return DATA_IMAGE_RE.test(compact) ? compact : null;
 }
 
-function normalizeAbsoluteSegments(path: string): string[] | null {
-  if (!path.startsWith("/") || /[\\\x00-\x1f\x7f]/.test(path)) return null;
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (!parts.length) return null;
-      parts.pop();
-    } else {
-      parts.push(part);
-    }
-  }
-  return parts;
-}
-
 /**
  * Resolve a workspace-relative image path, or null when outside the workspace or not an image.
  * Literal filesystem paths preserve `#`, `?`, and `%`; only actual `file:` URLs go through URL link parsing.
  */
 function workspaceImagePath(path: string, workspaceRoot: string): string | null {
   const normalized = path.trim();
-  if (!normalized || /[\\\x00-\x1f\x7f]/.test(normalized)) return null;
-  let rel: string | null = null;
-  if (/^file:/i.test(normalized)) {
-    rel = workspaceLinkPath(normalized, workspaceRoot);
-  } else if (normalized.startsWith("/")) {
-    if (!workspaceRoot.startsWith("/") || workspaceRoot === "/") return null;
-    const rootParts = normalizeAbsoluteSegments(workspaceRoot);
-    const absParts = normalizeAbsoluteSegments(normalized);
-    if (!rootParts?.length || !absParts || absParts.length <= rootParts.length) return null;
-    if (!rootParts.every((part, index) => part === absParts[index])) return null;
-    rel = workspaceFilePath(absParts.slice(rootParts.length).join("/"));
-  } else {
-    rel = workspaceFilePath(normalized.replace(/^\.\//, ""));
-  }
+  if (!normalized) return null;
+  const rel = /^file:/i.test(normalized) ? workspaceLinkPath(normalized, workspaceRoot) : hostWorkspacePath(normalized, workspaceRoot);
   return rel && workspaceFileKind(rel) === "image" ? rel : null;
 }
 
@@ -920,7 +893,8 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     if (typeof value !== "string" || !value.trim()) return;
     const src = safeImageSrc(value);
     if (src) return add({ kind: "url", src });
-    if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^file:/i.test(value.trim())) return;
+    // A drive (`C:\`) is a Windows path, not a URL scheme.
+    if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^(file:|[a-z]:[\\/])/i.test(value.trim())) return;
     const path = workspaceImagePath(value, workspaceRoot);
     if (path) add({ kind: "workspace", path });
   };

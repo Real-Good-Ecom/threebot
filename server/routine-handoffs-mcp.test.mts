@@ -18,6 +18,7 @@ import {
 } from "./routine-handoffs-mcp.mts";
 import { createRoutineHandoffRoutes } from "./routes/routine-handoffs.mts";
 import { createBotTools } from "./vault-mcp.mts";
+import { selectUniqueBotByThread } from "./gateway-services.mts";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 const json = (result: ToolResult) => JSON.parse(result.content[0]!.text);
@@ -62,7 +63,8 @@ function fixture(t: import("node:test").TestContext, outcome: () => DeliveryOutc
         store,
         listBots: async () => bots,
         instanceOf: (slug) => instances.get(slug),
-        hostedHere: async (bot) => (bot.activeEnvironmentId ?? bot.environmentId ?? "local") === "local",
+        // "env-gateway" is this gateway's own environment id, as a record may name it.
+        hostedHere: async (bot) => ["local", "env-gateway"].includes(bot.activeEnvironmentId ?? bot.environmentId ?? "local"),
         listRoutines: async () => {
           routines.onList();
           if (routines.fail) throw new Error("T3 timed out");
@@ -193,6 +195,22 @@ test("auth: unscoped, legacy and mismatched credentials are refused; toBot can't
   const body = json(await call("routine_handoff_send", { ...send, fromBot: "atlas" }, as("scout")));
   assert.equal(body.handoff.originBotSlug, "scout");
   assert.equal(f.deliveries.length, 1);
+});
+
+test("#555: a second Bot record holding the caller's own main conversation is still the caller", async (t) => {
+  const f = fixture(t);
+  // An adopted copy or a reused folder that kept Scout's main thread on the same machine.
+  f.bots.push({ slug: "scout-copy", name: "Scout copy", mainThreadId: "thread-scout", environmentId: "local", color: "teal", shape: "sphere" });
+  const { call } = await f.setup();
+  const refused = await call("routine_handoff_send", { ...send, toBot: "scout-copy" }, as("scout"));
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /main conversation is this one: a Bot can't hand off to itself/u);
+  // The same gateway, named by its environment id instead of "local".
+  f.bots.push({ slug: "scout-gw", name: "Scout gateway", mainThreadId: "thread-scout", environmentId: "env-gateway", color: "teal", shape: "sphere" });
+  assert.match((await call("routine_handoff_send", { ...send, toBot: "scout-gw" }, as("scout"))).content[0]!.text, /can't hand off to itself/u);
+  assert.equal(f.deliveries.length, 0, "nothing was delivered to the caller's own chat");
+  // The gateway's thread lookup refuses a thread two records claim before any tool runs.
+  assert.throws(() => selectUniqueBotByThread(f.bots, "thread-scout"), /Multiple Bots are registered to the same main thread/u);
 });
 
 test("list returns only groups the caller sent or received; reply is the recipient's alone", async (t) => {

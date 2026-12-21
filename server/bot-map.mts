@@ -42,6 +42,8 @@ export function aggregateBotEdges(bots: MapBot[], senders: State["senders"], rec
     const receiver = mainThreadId && receivers[mainThreadId];
     if (!receiver) continue;
     for (const id of Object.values(receiver.messages)) {
+      // A thread's message to itself is no edge, even when two Bot records share that thread (#555).
+      if (id === mainThreadId) continue;
       const from = owner(senders[id] ?? { id })?.slug;
       if (!from || from === to) continue;
       const key = `${from}:${to}`;

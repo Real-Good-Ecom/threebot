@@ -53,6 +53,44 @@
       "distribution": { "@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": "https://threebot.dev/stats/data.json" }
     },
     {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/stats/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What do these stats measure?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Daily sums per AI lab of tokens (input, cached input included, plus output), output tokens and model turns, and each day’s share of opted-in installs per operating system and CPU architecture. Model names are grouped into six labs before anything is published, and only complete UTC days appear."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do the public stats protect privacy?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Usage stats are off by default. When you turn them on, the gateway sends one ping a day, and this page publishes only per-lab sums and platform percentages: never install IDs, install counts, model names or versions. A day appears only once it has ended and at least 3 installs reported it, so no single install can be picked out."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why are token totals so much higher than output?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "An agent resends the conversation so far on every model call, and providers serve the repeated start of a prompt from their prompt cache. The totals count that cached input, so they run far above output. Short memory files and routines that run in their own conversation keep the repeated part small and stable: see Route Bots across Claude, Codex, Gemini and local models."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I opt in, or check the raw numbers?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Turn on Settings → General → Privacy → Share anonymous usage stats in Threebot; DO_NOT_TRACK=1 or THREEBOT_TELEMETRY=0 on the host forces it off. Every number on this page is in data.json, and the exact ping is checked against schema.ts."
+          }
+        }
+      ]
+    },
+    {
       "@type": ["SoftwareApplication", "SoftwareSourceCode"],
       "@id": "https://threebot.dev/#app",
       "name": "Threebot",
@@ -61,7 +99,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.62",
+      "softwareVersion": "0.1.63",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -145,6 +183,33 @@ h1 .dim { color: var(--ghost); }
 .footnote { margin-top: 14px; font-size: 12px; color: var(--ghost); }
 .footnote a { color: var(--faint); text-decoration: underline; text-underline-offset: 3px; }
 
+/* Share link, beside the eyebrow */
+.hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 20px; }
+.hero-top .eyebrow { margin-top: 0; }
+.share-link { height: 32px; padding-inline: 13px; font-size: 13px; }
+.share-link.done { background: #00c97224; box-shadow: inset 0 0 0 1px #00c97266; }
+
+/* Key findings: one hairline strip of numbers computed from data.json */
+.findings { margin: 4px 0 0; padding: 18px 0 20px; border-top: 1px solid var(--line); }
+.findings-title { font: 500 11.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.findings-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 28px; margin: 12px 0 0; }
+.findings-list > div { min-width: 0; padding-left: 14px; box-shadow: inset 1px 0 0 var(--line-2); }
+.findings-list dt { font-size: 12.5px; color: var(--faint); }
+.findings-list dd { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; font-size: 24px; font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.findings-list small { display: block; margin-top: 2px; font: 400 11.5px/1.4 var(--mono); color: var(--faint); }
+.findings .swatch { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.findings .swatch[hidden] { display: none; }
+.findings-note { margin-top: 10px; font-size: 12px; color: var(--ghost); }
+.findings-note a { color: var(--faint); text-decoration: underline; text-underline-offset: 3px; }
+
+/* FAQ */
+.faq-list { display: grid; gap: 18px; max-width: 760px; }
+.faq-list h3 { font-size: 16.5px; font-weight: 500; letter-spacing: -.01em; }
+.faq-list p { margin-top: 6px; font-size: 15px; color: var(--muted); text-wrap: pretty; }
+.faq-list a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 3px; }
+.faq-list code { font: 400 .84em/1.4 var(--mono); padding: 2px 6px; border-radius: 6px; background: #ffffff0d; color: var(--fg); }
+.faq-list b { font-weight: 500; color: var(--fg); }
+
 /* Join the chart */
 .payload-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: start; }
 pre.payload { margin: 0; padding: 16px 18px; border-radius: 14px; background: #07060d; box-shadow: inset 0 0 0 1px var(--line); font: 400 12px/1.6 var(--mono); color: #dcd6f4; overflow-x: auto; }
@@ -176,6 +241,12 @@ footer span { max-width: 620px; }
 @media (max-width: 880px) {
   .payload-grid { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 960px) {
+  .nav .feed { display: none; }
+}
+@media (max-width: 620px) {
+  .findings-list { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
 @media (max-width: 760px) {
   body { font-size: 16px; }
   html { scroll-padding-top: 116px; }
@@ -206,7 +277,8 @@ footer span { max-width: 620px; }
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/">Docs</a>
     </div>
-    <a class="btn sm ghost" href="/stats/data.json">JSON Feed</a>
+    <a class="btn sm ghost feed" href="/stats/data.json">JSON Feed</a>
+    <a class="btn sm ghost qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm dl" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -214,11 +286,14 @@ footer span { max-width: 620px; }
 <main id="main" class="wrap">
   <header class="hero">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Threebot</a><span aria-hidden="true">/</span><span aria-current="page">Stats</span></nav>
-    <span class="eyebrow"><i class="live-dot" aria-hidden="true"></i>Open Telemetry · Live Public Stats</span>
+    <div class="hero-top">
+      <span class="eyebrow"><i class="live-dot" aria-hidden="true"></i>Open Telemetry · Live Public Stats</span>
+      <a class="btn sm ghost share-link" href="https://threebot.dev/stats/" data-copy-link aria-live="polite">Copy link</a>
+    </div>
     <h1>Real usage, in the open. <span class="dim">Every lab welcome.</span></h1>
     <p class="lede">Which AI labs and platforms self-hosted Threebot installs run on, from installs that opted in to anonymous usage stats. Refreshed every 4 hours at <a href="/stats/data.json"><code>threebot.dev/stats/data.json</code></a>: daily totals per AI lab and platform percentages only, never install IDs, model names, prompts or IP addresses, and no day that fewer than 3 installs reported.</p>
     <!-- sync:install-box:start -->
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -233,6 +308,16 @@ footer span { max-width: 620px; }
     </aside>
     <!-- sync:install-box:end -->
   </header>
+
+  <section class="findings" id="findings" aria-labelledby="findings-title" data-findings>
+    <h2 class="findings-title" id="findings-title">Key findings</h2>
+    <dl class="findings-list">
+      <div><dt>Tokens counted, cached input included</dt><dd data-finding="tokens">&mdash;</dd><small data-finding-note="tokens">all complete days</small></div>
+      <div><dt>Leading AI lab, last 7 days</dt><dd><i class="swatch" data-finding-swatch aria-hidden="true" hidden></i><span data-finding="leader">&mdash;</span></dd><small data-finding-note="leader">share of tokens</small></div>
+      <div><dt>Complete UTC days covered</dt><dd data-finding="days">&mdash;</dd><small data-finding-note="days">days at least 3 installs reported</small></div>
+    </dl>
+    <p class="findings-note">Computed in your browser from <a href="/stats/data.json">data.json</a> each time the page loads.<noscript> Turn on JavaScript to see them, or read the file directly.</noscript></p>
+  </section>
 
   <section class="stat-section" id="labs" aria-labelledby="labs-title" data-stats-labs>
     <div class="stat-head">
@@ -344,6 +429,18 @@ footer span { max-width: 620px; }
       </div>
     </div>
   </section>
+
+  <section class="stat-section" id="faq" aria-labelledby="faq-title">
+    <div class="stat-head">
+      <h2 id="faq-title">Questions <span class="sub">About these numbers</span></h2>
+    </div>
+    <div class="faq-list">
+      <div><h3>What do these stats measure?</h3><p>Daily sums per AI lab of tokens (input, cached input included, plus output), output tokens and model turns, and each day&rsquo;s share of opted-in installs per operating system and CPU architecture. Model names are grouped into six labs before anything is published, and only complete UTC days appear.</p></div>
+      <div><h3>How do the public stats protect privacy?</h3><p>Usage stats are off by default. When you turn them on, the gateway sends one ping a day, and this page publishes only per-lab sums and platform percentages: never install IDs, install counts, model names or versions. A day appears only once it has ended and at least 3 installs reported it, so no single install can be picked out.</p></div>
+      <div><h3>Why are token totals so much higher than output?</h3><p>An agent resends the conversation so far on every model call, and providers serve the repeated start of a prompt from their prompt cache. The totals count that cached input, so they run far above output. Short memory files and routines that run in their own conversation keep the repeated part small and stable: see <a href="/docs/multi-provider-fallback/">Route Bots across Claude, Codex, Gemini and local models</a>.</p></div>
+      <div><h3>How do I opt in, or check the raw numbers?</h3><p>Turn on <b>Settings &rarr; General &rarr; Privacy &rarr; Share anonymous usage stats</b> in Threebot; <code>DO_NOT_TRACK=1</code> or <code>THREEBOT_TELEMETRY=0</code> on the host forces it off. Every number on this page is in <a href="/stats/data.json">data.json</a>, and the exact ping is checked against <a href="https://github.com/swk-tools/threebot/blob/main/telemetry/src/schema.ts" rel="noopener">schema.ts</a>.</p></div>
+    </div>
+  </section>
 </main>
 
 <footer class="wrap">
@@ -362,8 +459,38 @@ footer span { max-width: 620px; }
     if (swState) swState.textContent = on ? "On · one ping a day from the gateway, like the one on the left" : "Off · nothing is sent (the default)";
   });
 
+  // Copy link: puts the page's address on the clipboard; without a clipboard it stays a plain link.
+  const share = document.querySelector("[data-copy-link]");
+  if (share && navigator.clipboard) {
+    let timer = 0;
+    share.addEventListener("click", async (event) => {
+      event.preventDefault();
+      clearTimeout(timer);
+      try { await navigator.clipboard.writeText(share.href); share.textContent = "Link copied"; share.classList.add("done"); }
+      catch { share.textContent = "Copy failed"; }
+      timer = setTimeout(() => { share.textContent = "Copy link"; share.classList.remove("done"); }, 1800);
+    });
+  }
+
   const S = window.ThreebotStats;
   if (!S) return;
+  // Key findings, recomputed from the same data as the charts: no number on this page is typed in by hand.
+  const findingsRoot = document.querySelector("[data-findings]");
+  const setText = (name, text) => { const el = findingsRoot?.querySelector(`[data-finding="${name}"]`); if (el) el.textContent = text; };
+  const setNote = (name, text) => { const el = findingsRoot?.querySelector(`[data-finding-note="${name}"]`); if (el) el.textContent = text; };
+  const drawFindings = () => {
+    const f = S.findings(data);
+    if (!f.days) return;
+    setText("tokens", S.fmtVal(f.totalTokens || 0, "tokens"));
+    setNote("tokens", `${S.fmtDay(f.firstDay)} – ${S.fmtDay(f.latestDay)} · all complete days`);
+    setText("days", String(f.days));
+    if (f.leader) {
+      setText("leader", `${f.leader.label} · ${f.leader.share.toFixed(1)}%`);
+      setNote("leader", `share of tokens, ${S.fmtDay(f.weekFrom)} – ${S.fmtDay(f.latestDay)}`);
+      const swatch = findingsRoot?.querySelector("[data-finding-swatch]");
+      if (swatch) { swatch.style.background = f.leader.color; swatch.hidden = false; }
+    }
+  };
   const panelFor = (root, height) => S.createPanel({
     svg: root.querySelector("[data-chart]"), tooltip: root.querySelector("[data-tooltip]"), ranks: root.querySelector("[data-ranks]"),
     contextLeft: root.querySelector("[data-context-left]"), contextRight: root.querySelector("[data-context-right]"), height,
@@ -395,7 +522,7 @@ footer span { max-width: 620px; }
     }
   }
   drawLabs(); drawPlat();
-  S.load().then((next) => { data = next; drawLabs(); drawPlat(); });
+  S.load().then((next) => { data = next; drawFindings(); drawLabs(); drawPlat(); });
 })();
 </script>
 <script src="/welcome/img/install-box.js" defer></script>

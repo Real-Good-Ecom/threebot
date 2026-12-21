@@ -13,7 +13,7 @@
 // fetch: Node then loads neither its TypeScript stripper nor undici. Measured on Linux (Node 24),
 // that is about 50 MB of RSS per process instead of about 97 MB. Keep it dependency-free and keep
 // imports to node:fs, node:path, node:http and node:https.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -28,25 +28,241 @@ const PROTOCOL = "2025-06-18";
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
- * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
- * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
- * gateway then leaves alone.
- * @param {string} start
+ * Returns the Bot MCP config files at `dir` if `dir` is a Bot workspace (contains `.bot/bot.json`).
+ * @param {string} dir
  * @returns {string[]}
  */
-function findConfigs(start) {
-  let current = path.resolve(start);
-  for (let depth = 0; depth < 6; depth += 1) {
+function configsAt(dir) {
+  if (!existsSync(path.join(dir, ".bot", "bot.json"))) return [];
+  return [path.join(dir, ".mcp.json"), path.join(dir, ".bot", "mcp.json")].filter((file) => existsSync(file));
+}
+
+const nativeRealpath = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+
+/**
+ * Canonicalizes an existing path for equality/containment comparison across platforms
+ * (resolving Windows 8.3 short names via `realpathSync.native` and normalizing case on win32).
+ * @param {string} target
+ * @returns {string}
+ */
+function canonicalKey(target) {
+  const real = nativeRealpath(target);
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+/**
+ * Returns whether `child` is strictly inside `parent` (lexical check on canonicalized paths).
+ * @param {string} parent
+ * @param {string} child
+ * @returns {boolean}
+ */
+function isStrictlyInside(parent, child) {
+  const rel = path.relative(canonicalKey(parent), canonicalKey(child));
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/**
+ * Verifies a genuine linked git worktree bidirectionally:
+ * 1. `<worktreeRoot>/.git` is a regular file with `gitdir: <metaDir>`
+ * 2. `<metaDir>/commondir` resolves to `<commonGitDir>`
+ * 3. `<metaDir>` lives inside `<commonGitDir>/worktrees/`
+ * 4. `<metaDir>/gitdir` points back to `<worktreeRoot>/.git`
+ * Returns verified candidate checkout roots (primary checkout + registered sibling worktrees)
+ * for `<commonGitDir>`, or [] if verification fails.
+ * @param {string} worktreeRoot
+ * @returns {string[]}
+ */
+function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
+  const dotGit = path.join(worktreeRoot, ".git");
+  try {
+    if (!lstatSync(dotGit).isFile()) return [];
+    const realDotGit = nativeRealpath(dotGit);
+    const realDotGitKey = canonicalKey(realDotGit);
+    const raw = readFileSync(realDotGit, "utf8");
+    const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
+    if (!firstLine.startsWith("gitdir:")) return [];
+    const gitdir = nativeRealpath(path.resolve(worktreeRoot, firstLine.slice(7).trim()));
+    const commondirFile = path.join(gitdir, "commondir");
+    const backpointerFile = path.join(gitdir, "gitdir");
+    if (!lstatSync(commondirFile).isFile() || !lstatSync(backpointerFile).isFile()) return [];
+    const commonRel = readFileSync(commondirFile, "utf8").trim();
+    const backRaw = readFileSync(backpointerFile, "utf8").trim();
+    if (!commonRel || !backRaw) return [];
+    const commonGitDir = nativeRealpath(path.resolve(gitdir, commonRel));
+    const worktreesMetaDir = path.join(commonGitDir, "worktrees");
+    if (!isStrictlyInside(worktreesMetaDir, gitdir)) return [];
+    if (canonicalKey(path.resolve(gitdir, backRaw)) !== realDotGitKey) return [];
+
+    /** @type {string[]} */
+    const checkouts = [];
+    const seenKeys = new Set();
+    const addCheckout = (dir) => {
+      const key = canonicalKey(dir);
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      checkouts.push(dir);
+    };
+    if (path.basename(commonGitDir).toLowerCase() === ".git") {
+      addCheckout(path.dirname(commonGitDir));
+    }
+    try {
+      for (const entry of readdirSync(worktreesMetaDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const siblingMetaDir = path.join(worktreesMetaDir, entry.name);
+        const siblingGitdirFile = path.join(siblingMetaDir, "gitdir");
+        try {
+          if (!lstatSync(siblingGitdirFile).isFile()) continue;
+          const siblingDotGit = nativeRealpath(path.resolve(siblingMetaDir, readFileSync(siblingGitdirFile, "utf8").trim()));
+          const siblingDotGitKey = canonicalKey(siblingDotGit);
+          if (siblingDotGitKey === realDotGitKey) continue;
+          if (path.basename(siblingDotGit).toLowerCase() !== ".git") continue;
+          const siblingRoot = path.dirname(siblingDotGit);
+          const actualSiblingDotGit = path.join(siblingRoot, ".git");
+          if (!lstatSync(actualSiblingDotGit).isFile() || canonicalKey(actualSiblingDotGit) !== siblingDotGitKey) continue;
+          // Verify bidirectional link for the sibling too so a stale/repurposed directory never qualifies.
+          const siblingFirstLine = readFileSync(actualSiblingDotGit, "utf8").split(/\r?\n/, 1)[0] ?? "";
+          if (!siblingFirstLine.startsWith("gitdir:")) continue;
+          const siblingPointedMeta = path.resolve(siblingRoot, siblingFirstLine.slice(7).trim());
+          if (canonicalKey(siblingPointedMeta) !== canonicalKey(siblingMetaDir)) continue;
+          addCheckout(siblingRoot);
+        } catch { /* skip stale or repurposed worktree entry */ }
+      }
+    } catch { /* ignore */ }
+    return checkouts;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Reads the adopted Bot folder path mentioned in mirrored instruction files at `dir`, if any.
+ * Used only as a tie-breaker among checkouts that already passed bidirectional git worktree verification.
+ * @param {string} dir
+ * @returns {string | null}
+ */
+function mirroredOwnerPath(dir) {
+  for (const name of ["AGENTS.override.md", "CLAUDE.local.md"]) {
+    const file = path.join(dir, name);
+    try {
+      if (!lstatSync(file).isFile()) continue;
+      const head = readFileSync(file, "utf8").slice(0, 8192);
+      const match = /Your folder is [^\n]*? project at ([^\n]+?), made into you/.exec(head);
+      if (match?.[1]) return path.resolve(match[1].trim());
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
+ * The Bot folder and MCP config files around `start`, later files winning. A Bot made from a
+ * project keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`,
+ * which the gateway then leaves alone. When started inside a verified linked git worktree of an
+ * adopted Bot's repo, follows the bidirectionally verified `.git` <-> `commondir/worktrees/<name>/gitdir`
+ * link to locate the Bot's workspace in the primary checkout or another registered linked worktree.
+ * @param {string} start
+ * @returns {{ dir: string; files: string[] } | null}
+ */
+function findBotWorkspace(start) {
+  const resolvedStart = path.resolve(start);
+  let current = resolvedStart;
+  /** @type {string | null} */
+  let linkedWorktreeRoot = null;
+  for (let depth = 0; depth < 32; depth += 1) {
     // Only a Bot workspace gets the bridge. A normal T3 project with a .mcp.json is not ours.
-    if (existsSync(path.join(current, ".bot", "bot.json"))) {
-      const files = [path.join(current, ".mcp.json"), path.join(current, ".bot", "mcp.json")].filter((file) => existsSync(file));
-      if (files.length) return files;
+    const files = configsAt(current);
+    if (files.length) return { dir: current, files };
+    if (!linkedWorktreeRoot && existsSync(path.join(current, ".git"))) {
+      try {
+        if (lstatSync(path.join(current, ".git")).isFile()) linkedWorktreeRoot = current;
+      } catch { /* ignore */ }
     }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return [];
+  if (linkedWorktreeRoot) {
+    const rel = path.relative(linkedWorktreeRoot, resolvedStart);
+    const hasRel = Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+    /** @type {Array<{ dir: string; files: string[] }>} */
+    const matched = [];
+    for (const checkout of verifiedCheckoutsForLinkedWorktree(linkedWorktreeRoot)) {
+      let candidate = hasRel ? path.join(checkout, rel) : checkout;
+      for (let depth = 0; depth < 32; depth += 1) {
+        const files = configsAt(candidate);
+        if (files.length) {
+          matched.push({ dir: candidate, files });
+          break;
+        }
+        if (candidate === checkout) break;
+        const parent = path.dirname(candidate);
+        if (parent === candidate) break;
+        candidate = parent;
+      }
+    }
+    if (matched.length === 1) return matched[0];
+    if (matched.length > 1) {
+      const owner = mirroredOwnerPath(resolvedStart) ?? mirroredOwnerPath(linkedWorktreeRoot);
+      if (owner) {
+        let ownerKey = process.platform === "win32" ? owner.toLowerCase() : owner;
+        try { ownerKey = canonicalKey(owner); } catch { /* use resolved */ }
+        const preferred = matched.find((entry) => {
+          let dirKey = process.platform === "win32" ? entry.dir.toLowerCase() : entry.dir;
+          try { dirKey = canonicalKey(entry.dir); } catch { /* use resolved */ }
+          return dirKey === ownerKey;
+        });
+        if (preferred) return preferred;
+      }
+      // Fail closed when multiple adopted Bots share this repo and no owner hint disambiguates them:
+      // never guess and hand a thread another Bot's MCP bearer.
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether this bridge was launched inside a T3 Code Antigravity / ACP session (as opposed to
+ * standalone Antigravity CLI, Pi, or a shell spawned from a T3 session). T3 isolates each
+ * Antigravity instance by pointing GEMINI_HOME (and Antigravity's derived ANTIGRAVITY_APP_DATA_DIR)
+ * under `<t3StateDir>/providers/antigravity/<instance>`, and T3 ACP sessions expose T3_ACP_MCP_*.
+ * Deliberately ignores generic T3CODE_THREAD_ID / T3CODE_CLI_PATH so Pi and standalone CLIs stay unaffected.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {boolean}
+ */
+function isT3ManagedSession(env) {
+  if (env.THREEBOT_BRIDGE_INCLUDE_T3_MANAGED === "1") return false;
+  for (const key of ["GEMINI_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) {
+    const value = env[key];
+    if (typeof value === "string" && value.trim()) {
+      if (/(?:^|[/\\])providers[/\\]antigravity(?:[/\\]|$)/i.test(value)) return true;
+      // An explicit non-T3 GEMINI_HOME (e.g. ~/.gemini) identifies standalone Antigravity even if
+      // the shell inherited T3_ACP_MCP_* from a parent T3 session.
+      if (key === "GEMINI_HOME") return false;
+    }
+  }
+  return Boolean(env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE);
+}
+
+/**
+ * Server names T3 Code already injects directly into this Bot's sessions (recorded in
+ * `.bot/mcp-t3.json` by the gateway). Only skipped inside T3 sessions so standalone Antigravity
+ * CLI keeps exposing them.
+ * @param {string} botDir
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Set<string>}
+ */
+function t3ManagedServers(botDir, env) {
+  if (!isT3ManagedSession(env)) return new Set();
+  const file = path.join(botDir, ".bot", "mcp-t3.json");
+  if (!existsSync(file)) return new Set();
+  try {
+    /** @type {{ managedServers?: unknown }} */
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(raw?.managedServers)) return new Set();
+    return new Set(raw.managedServers.filter((name) => typeof name === "string" && name.length > 0));
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -196,8 +412,14 @@ function write(message) {
 }
 
 function main() {
-  const configs = findConfigs(process.env.THREEBOT_BOT_DIR ?? process.cwd());
-  const clients = new Map(configs.flatMap(serversFromConfig).map((server) => [server.name, new HttpMcp(server)]));
+  const workspace = findBotWorkspace(process.env.THREEBOT_BOT_DIR ?? process.cwd());
+  const skipped = workspace ? t3ManagedServers(workspace.dir, process.env) : new Set();
+  const clients = new Map(
+    (workspace ? workspace.files : [])
+      .flatMap(serversFromConfig)
+      .filter((server) => !skipped.has(server.name))
+      .map((server) => [server.name, new HttpMcp(server)]),
+  );
   let buffer = "";
 
   /** @param {Rpc} message */

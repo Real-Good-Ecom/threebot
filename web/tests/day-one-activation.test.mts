@@ -47,9 +47,10 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { T3HealthBanner } from ${JSON.stringify(join(src, "components/T3HealthBanner.tsx"))};
       export { SidebarReminders } from ${JSON.stringify(join(src, "components/SidebarReminders.tsx"))};
-      export { starterDays } from ${JSON.stringify(join(src, "components/QuickstartCard.tsx"))};
+      export { starterDays } from ${JSON.stringify(join(src, "components/StarterRoutineDialog.tsx"))};
       export { shouldCheckT3Health, t3Problem } from ${JSON.stringify(join(src, "lib/t3Health.ts"))};
       export * from ${JSON.stringify(join(src, "lib/quickstart.ts"))};
+      export * from ${JSON.stringify(join(src, "lib/starterRoutines.ts"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};
       export { t3 } from ${JSON.stringify(join(src, "lib/t3.ts"))};` : undefined,
   }],

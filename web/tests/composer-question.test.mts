@@ -136,6 +136,26 @@ test("composer text answers the single pending custom question", async () => {
   assert.equal(host.querySelector("textarea")?.value, "");
 });
 
+test("composer text answers a pending async message-mode question whose turn item is already completed", async () => {
+  const base = ask("async-pending", [question]);
+  const pending = {
+    item: { ...base.item, status: "completed", responseMode: "message" },
+    request: base.request,
+  };
+  await render(pending);
+  assert.equal(host.querySelector("[data-request-receipt]"), null);
+  await sendText();
+  assert.deepEqual(sent.map(({ type, threadId, requestId, answers }) => ({ type, threadId, requestId, answers })), [{
+    type: "runtime-request.respond", threadId: bot.mainThreadId, requestId: pending.request.id,
+    answers: { [question.id]: answer },
+  }]);
+  assert.match(host.textContent ?? "", /Waiting for confirmation/);
+  const resolved = { ...pending.request, status: "resolved" as const, answers: { [question.id]: answer } };
+  await render({ item: { ...pending.item, questionAnswer: { requestId: pending.request.id, answers: { [question.id]: answer } } }, request: resolved });
+  assert.match(host.querySelector('[aria-label="Answered question"]')?.textContent ?? "", /A different example/);
+  assert.equal(host.querySelector("textarea")?.value, "");
+});
+
 const fallbacks = [
   { name: "several questions", questions: [ask("multi", [question, { ...question, id: "second" }])] },
   { name: "no custom option", questions: [ask("choice-only", [{ ...question, allowCustomAnswer: false }])] },

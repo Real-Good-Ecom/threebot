@@ -302,3 +302,11 @@ test('arrows move the active option, wrap at the ends, and drive aria-activedesc
   assert.equal(activeId(), options()[0].id, 'down from the last wraps to the first');
   assert.ok(options().every((option) => option.tabIndex === -1), 'options stay out of the Tab order');
 });
+
+test('the palette opens keyboard shortcut help even in a regular browser tab', async () => {
+  await open();
+  await type('> keyboard shortcuts');
+  assert.equal(titles()[0], 'Keyboard shortcuts');
+  await key('Enter');
+  assert.equal(useApp.getState().dialog, 'shortcuts');
+});

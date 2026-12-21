@@ -17,6 +17,7 @@ import {
   type DeniedWsRpc,
   type TeamWsSpaceScope,
 } from "./team-ws-guard.mts";
+import { environmentCheckFailure } from "./t3rpc.mts";
 
 // Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
 const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
@@ -82,7 +83,8 @@ export async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path:
     }
   } catch (error) {
     if (clientAborted) return;
-    throw error;
+    // A connection that failed its environment check (verified-t3-connection.mts) answers with its 409 or 503.
+    throw environmentCheckFailure(error) ?? error;
   } finally {
     res.off("close", abortUpstream);
   }
@@ -94,7 +96,7 @@ function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, 
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
     for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
     if (readOnly) target.searchParams.set("interactive", "false");
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, ...(environment.agent ? { agent: environment.agent } : {}) });
     const queue = createPendingQueue<{ data: RawData; binary: boolean }>(MAX_UPSTREAM_BUFFERED_BYTES);
     upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
     client.on("message", (data, isBinary) => {
@@ -166,7 +168,7 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     target.searchParams.set("orchestrationProtocol", "2");
     target.searchParams.set("clientSurface", "web");
     target.searchParams.set("clientAppVersion", "bot-0.1.0");
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, ...(environment.agent ? { agent: environment.agent } : {}) });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
     const safeCreatedThreads = new Set<string>();
     const trackedStreams = new Map<string, string>();

@@ -72,7 +72,7 @@ const bundle = await buildOnce({
       export { Shell, useNarrow } from ${JSON.stringify(`${src}App.tsx`)};
       export { MOBILE_LAYOUT_QUERY } from ${JSON.stringify(`${src}lib/layout.ts`)};
       export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { useApp, dropInvalidExchange, openAppLink } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}App.tsx`) ? { code: `${code}\nexport { Shell, useNarrow };`, map: null } : undefined,
   }],
@@ -81,7 +81,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "bot-mobile-layout-"));
 for (const output of bundle.output) { const file = join(directory, output.fileName); await mkdir(dirname(file), { recursive: true }); await writeFile(file, output.type === "chunk" ? output.code : output.source); }
 const filename = join(directory, "entry.mjs");
-const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Details, useApp, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Details, useApp, dropInvalidExchange, openAppLink, t3 } = await import(pathToFileURL(filename).href);
 const sheets = await Promise.all(["index.css", "mobile-chat.css", "mobile-settings.css"].map(async (name) => ({
   name, css: postcss.parse(await readBundledCss(join(src, name))),
 })));
@@ -327,5 +327,86 @@ test("bundled mobile cascade keeps sheets, file viewer, and search aligned with 
     document.documentElement.style.removeProperty("--app-top");
     document.documentElement.style.removeProperty("--app-height");
     style.remove();
+  }
+});
+
+test("#555: an exchange opened straight from a link closes to its chat in place, never back out of the app", async () => {
+  viewport(1440, 900, "fine");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: "peer" });
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    await act(async () => root.render(h(Shell)));
+    // The linked exchange closes (here its overlay can't load, as it can't without a connection; or by Close).
+    await act(async () => useApp.setState({ exchangeBotSlug: null }));
+    assert.equal(backs, 0, "nothing of this app is under the linked exchange");
+    assert.notEqual(history.state?.view, "exchange");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
+});
+
+test("#555: on a phone, an exchange that turns out to be with the Bot itself returns to its chat, never to the Bot list or a second copy", async () => {
+  viewport(390, 844, "coarse");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: null });
+  await act(async () => root.render(h(Shell)));
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    // Opened over the chat: going back returns to that chat entry, so there is no duplicate to swipe past.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      assert.equal(history.state?.view, "exchange");
+      dropInvalidExchange();
+    });
+    assert.equal(backs, 1);
+    // Opened over the Bot list (a cold link): the chat takes its place, never a step back to the list.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      history.replaceState({ ...history.state, under: "list" }, "");
+      dropInvalidExchange();
+    });
+    assert.equal(backs, 1, "not back to the Bot list");
+    assert.equal(history.state?.view, "chat");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
+});
+
+test("#555: a link or Forward to an exchange that names no other Bot opens the chat and rewrites the entry", async () => {
+  viewport(390, 844, "coarse");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  const copy = { ...bot, slug: "example-copy", name: "Example copy" };
+  useApp.setState({ auth: "ready", bots: { example: bot, peer, "example-copy": copy }, selectedThreadId: null, exchangeBotSlug: null });
+  await act(async () => root.render(h(Shell)));
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    // A link, with an exchange open over the Bot list, names two records of one chat: the chat takes the entry.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      history.replaceState({ ...history.state, under: "list" }, "");
+      assert.equal(openAppLink("/?bot=example&exchange=example-copy"), true);
+    });
+    assert.equal(useApp.getState().exchangeBotSlug, null);
+    assert.equal(backs, 0, "not back to the Bot list");
+    assert.equal(history.state?.view, "chat");
+    // Forward (or Back) onto an exchange entry that is no longer one: the chat, and the address says so.
+    await act(async () => {
+      history.pushState({ view: "exchange", slug: "example", threadId: null, otherSlug: "example-copy", under: "chat" }, "", "/?bot=example&exchange=example-copy");
+      window.dispatchEvent(new window.PopStateEvent("popstate", { state: history.state }));
+    });
+    assert.equal(useApp.getState().exchangeBotSlug, null);
+    assert.notEqual(history.state?.view, "exchange");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
   }
 });

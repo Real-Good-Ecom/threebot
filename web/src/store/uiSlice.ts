@@ -1,6 +1,7 @@
 import { columnWidth, MOBILE_LAYOUT_QUERY, type Column } from "../lib/layout";
+import { isExchangePeer } from "../lib/botMessages";
 import { chatOnScreen } from "../lib/notificationDots";
-import { threadClient, threadKey, threadTarget } from "../lib/t3";
+import { localEnvironment, threadClient, threadKey, threadTarget } from "../lib/t3";
 import { get, set, useApp, type Dialog, type State, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
 import { flushThreadItems } from "./threadsSlice";
@@ -30,8 +31,28 @@ export function select(slug: string | null) {
   }
 }
 
+let invalidating = false;
+/** True while an exchange closes because it turned out not to be one: its history entry is replaced, not left by going back. */
+export const invalidatingExchange = () => invalidating;
+/** Closes an exchange that names no other Bot (#555), say after Bot records changed or this machine named itself. */
+export function dropInvalidExchange() {
+  asExchangeInvalidation(() => set({ exchangeBotSlug: null }));
+}
+/** Runs an update that closes an exchange because it names no other Bot, as dropInvalidExchange does. */
+export function asExchangeInvalidation(update: () => void) {
+  invalidating = true;
+  try { update(); } finally { invalidating = false; }
+}
+
 export function openExchange(otherSlug: string | null) {
-  if (otherSlug && !get().bots[otherSlug] && !get().historicalBots[otherSlug]) return;
+  const state = get();
+  if (otherSlug) {
+    const other = state.bots[otherSlug] ?? state.historicalBots[otherSlug];
+    if (!other) return;
+    // A Bot has no exchange with itself, nor with another record that holds its own chat (#555).
+    const selected = state.selected ? state.bots[state.selected] ?? Object.values(state.historicalBots).find((bot) => bot.slug === state.selected || `archived:${bot.mainThreadId}` === state.selected) : undefined;
+    if (selected && !isExchangePeer(selected, other, localEnvironment())) return;
+  }
   set({ exchangeBotSlug: otherSlug });
 }
 

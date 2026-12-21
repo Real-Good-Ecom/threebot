@@ -5,7 +5,7 @@
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
-import { createThrottledLog, isTransientT3Error, t3CauseHas } from "./t3-transient.mts";
+import { createThrottledLog, isTransientT3Error, t3CauseHas, THREAD_GONE_AFTER_MS } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
 import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
@@ -102,7 +102,7 @@ const threadNotFound = (error: unknown) => t3CauseHas(error, ["ProjectionStoreTh
  * How long T3 must keep saying a reserved thread is not there before its launch is given up. A launch
  * still running in T3 (say, after a dropped socket) shows its thread within seconds; a deleted one never does.
  */
-export const MAIN_GONE_AFTER_MS = 60_000;
+export const MAIN_GONE_AFTER_MS = THREAD_GONE_AFTER_MS;
 
 /**
  * How long the provisioner waits for any one T3 call. Generous, so a slow but healthy launch is not cut off;
@@ -155,7 +155,45 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
   }
 }
 
-export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"], clock: () => number = Date.now) {
+export type SyncAdoptedThread = (bot: Bot, worktreePath: string | null | undefined) => Promise<unknown>;
+
+function extractWorktreePath(value: unknown): string | null | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as { worktreePath?: unknown; thread?: { worktreePath?: unknown } | null };
+  const candidate = record.thread && typeof record.thread === "object" && record.thread.worktreePath !== undefined
+    ? record.thread.worktreePath
+    : record.worktreePath;
+  if (typeof candidate === "string") return candidate.trim() || null;
+  if (candidate === null) return null;
+  return undefined;
+}
+
+async function resolveThreadWorktree(c: T3Client, threadId: string, launchResult?: unknown): Promise<string | null | undefined> {
+  const fromLaunch = extractWorktreePath(launchResult);
+  if (fromLaunch !== undefined) return fromLaunch;
+  try {
+    const projection = await c.call("orchestration.getThreadProjection", { threadId });
+    const extracted = extractWorktreePath(projection);
+    if (extracted !== undefined) return extracted;
+    // A valid thread projection that omits `worktreePath` means the thread runs in the project root.
+    if (projection && typeof projection === "object" && (projection as { thread?: unknown }).thread && typeof (projection as { thread?: unknown }).thread === "object") {
+      return null;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function launchMain(
+  c: T3Client,
+  bot: Bot,
+  settings: ProvisionerSettings,
+  model: unknown,
+  saveBot: SeedDeps["saveBot"],
+  clock: () => number = Date.now,
+  syncAdoptedThread?: SyncAdoptedThread,
+) {
   const modelSelection = model;
   if (!modelSelection) {
     throw targetModelError({
@@ -169,8 +207,9 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
   const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
   if (!pending) await saveBot(bot.slug, { provisioningMain: operation });
   const { threadId, commandId } = operation;
+  let launchResult: unknown;
   try {
-    await c.call("orchestration.launchThread", {
+    launchResult = await c.call("orchestration.launchThread", {
       commandId,
       threadId,
       projectId: bot.projectId,
@@ -191,16 +230,38 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
   // Reserve the brief in the same write that records the thread, so it is never left unowed.
   const text = briefText(bot);
   const brief = text ? briefFor(bot, threadId, text) : null;
+  const launchedBot: Bot = { ...bot, mainThreadId: threadId, ...(brief ? { provisioningBrief: brief } : {}) };
+  if (bot.adopted && syncAdoptedThread) {
+    const worktreePath = await resolveThreadWorktree(c, threadId, launchResult);
+    if (worktreePath === undefined) {
+      // Keep provisioningMain reserved (do not publish mainThreadId yet) so the next tick replays
+      // the idempotent launch and mirrors instructions before any user or brief turn can start.
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before publishing main thread.`);
+    }
+    await syncAdoptedThread(launchedBot, worktreePath);
+  }
   await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
   console.log(`[provisioner] started main thread for ${bot.slug}`);
-  if (brief) await deliverBrief(c, { ...bot, mainThreadId: threadId, provisioningBrief: brief }, saveBot);
+  if (brief) await deliverBrief(c, launchedBot, saveBot);
 }
 
-export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["saveBot"]) {
+export async function deliverBrief(
+  c: T3Client,
+  bot: Bot,
+  saveBot: SeedDeps["saveBot"],
+  syncAdoptedThread?: SyncAdoptedThread,
+) {
   const text = briefText(bot);
   if (!text || !isString(bot.mainThreadId)) return;
   const operation = briefFor(bot, bot.mainThreadId, text);
   if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation });
+  if (bot.adopted && syncAdoptedThread) {
+    const worktreePath = await resolveThreadWorktree(c, bot.mainThreadId);
+    if (worktreePath === undefined) {
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before brief delivery.`);
+    }
+    await syncAdoptedThread(bot, worktreePath);
+  }
   try {
     await c.dispatch({
       commandId: operation.commandId,
@@ -245,7 +306,7 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   return "written";
 }
 
-export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS, maxBackoffMs = 30_000, log = (line: string) => console.error(line), now = () => Date.now(), createClient }: {
+export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, syncAdoptedThread, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS, maxBackoffMs = 30_000, log = (line: string) => console.error(line), now = () => Date.now(), createClient }: {
   t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
   getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number; callTimeoutMs?: number;
   /** While T3 is unreachable, ticks are skipped for up to this long (doubling from `intervalMs`). */
@@ -257,6 +318,8 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
   createClient?: () => T3Client;
   /** Writes a Bot's standing instructions into its AGENTS.md; absent in tests that don't need files. */
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
+  /** Mirrors an adopted Bot's managed instructions into its newly launched thread's child dir or worktree before turn 1. */
+  syncAdoptedThread?: SyncAdoptedThread;
   /** Local T3's environmentId so Bots active on another machine are never clobbered by this host's provisioner. */
   localEnvironmentId?: () => Promise<string | null | undefined>;
 }) {
@@ -328,8 +391,8 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
                 providers: await localProvidersFor(),
                 localId,
               });
-              await launchMain(c, bot, settings, chosenModel, saveBot);
-            } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
+              await launchMain(c, bot, settings, chosenModel, saveBot, now, syncAdoptedThread);
+            } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot, syncAdoptedThread);
           }
         } catch (error) {
           // A T3 that stopped answering (or went away mid-tick, a restart) would make every later Bot wait out its
@@ -393,9 +456,9 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     await saveBot(bot.slug, { projectId });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
     if (!bot.mainThreadId || (bot.projectId && !byId.has(bot.projectId))) {
-      await launchMain(c, { ...bot, projectId }, settings, await resolveModel(), saveBot);
+      await launchMain(c, { ...bot, projectId }, settings, await resolveModel(), saveBot, now, syncAdoptedThread);
     } else if (owesBrief(bot)) {
-      await deliverBrief(c, { ...bot, projectId }, saveBot);
+      await deliverBrief(c, { ...bot, projectId }, saveBot, syncAdoptedThread);
     }
   }
 

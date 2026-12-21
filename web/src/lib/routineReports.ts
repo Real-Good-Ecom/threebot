@@ -1,7 +1,7 @@
 // A routine that runs outside the Bot's chat leaves one line in that chat: the last run's report,
 // read from the conversation it ran in. It is never a model turn, so it cannot wake the Bot.
 import { threadClient, threadKey, threadTarget } from "./t3";
-import { isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode } from "./routines";
+import { isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode } from "./routineBasics";
 import { isLocalRoutineTask, routineOwner, routinePlace, type RoutineRecord } from "./routineAlerts";
 import { isSilentRoutinePass } from "../../../shared/routine-pass.mts";
 import type { Bot, ScheduledTask, ThreadShell, TurnItem } from "./types";

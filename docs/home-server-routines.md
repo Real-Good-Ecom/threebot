@@ -100,6 +100,10 @@ Push notifications open the exact routine run, and approvals or questions from a
 
 Yes. Install it on the Mac mini, turn off sleep in System Settings → Energy, and enable automatic login so the launchd service starts after a reboot. Routines then run on schedule even when your laptop is closed.
 
+### Can I keep routines running 24/7 on a Windows PC?
+
+Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to **Never** in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler.
+
 ### Can I run Threebot on TrueNAS?
 
 Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host itself. Install it in the guest like any Linux server, and set the guest to start when TrueNAS boots.
@@ -107,6 +111,10 @@ Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host i
 ### Do scheduled routines cost tokens when nothing has changed?
 
 Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens.
+
+### Why should a routine run in its own conversation?
+
+A routine with `freshSession` gets its own T3 thread, so each run starts from the Bot's instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet `(pass)` runs never notify you.
 
 ### How do I get notified on my phone when a routine finds something?
 

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import type { UrlTransform } from "react-markdown";
-import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
@@ -22,8 +22,9 @@ import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
 import { api, type TeamPresenceEntry } from "../lib/api";
-import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
 import { watchPresence } from "../store/events";
+import { botScopedKey } from "../lib/botThreads";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -87,10 +88,9 @@ type TimelineRow =
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
   const t = useT();
   useLocalCalendar();
-  const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
+  const rawRoom = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
-  // A live room index can still show replies painted from a member's saved copy: that is a copy too.
-  const stale = useApp((s) => s.selectedRoom === roomId && (s.roomStale || [...(s.roomView?.members ?? []), ...(s.roomView?.formerMembers ?? [])].some((member) => !!member.threadId && s.threadData[member.threadId]?.stale === true)));
+  const roomStale = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   // Storage already answered that there is no copy: the page does not wait for the network to say so.
   const missing = useApp((s) => s.selectedRoom === roomId && s.roomMissing);
   // The gateway said the room is gone; its copy is not a way back in.
@@ -102,6 +102,19 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const teamMode = useApp((s) => s.teamMode);
   const teamUser = useApp((s) => s.teamUser);
   const [onlineHumans, setOnlineHumans] = useState<TeamPresenceEntry[]>([]);
+  const historicalBots = useApp((s) => s.historicalBots);
+  const machines = useApp((s) => s.machines);
+  // Keep wire IDs in the room and its saved copy. All room consumers use the same
+  // store keys, including after a Bot moves or machine discovery identifies this host.
+  const room = useMemo(() => {
+    if (!rawRoom) return null;
+    const scope = (member: MemberView) => {
+      if (!member.threadId) return member;
+      const bot = bots[member.slug] ?? Object.values(historicalBots).find((candidate) => candidate.slug === member.slug);
+      return bot ? { ...member, threadId: botScopedKey(bot, member.threadId) } : member;
+    };
+    return { ...rawRoom, members: rawRoom.members.map(scope), formerMembers: (rawRoom.formerMembers ?? []).map(scope) };
+  }, [rawRoom, bots, historicalBots, machines]);
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -148,9 +161,15 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
   /** Current members plus the ones that left: their threads still hold the room's history. */
   const historyMembers = useMemo(() => (room ? [...room.members, ...(room.formerMembers ?? [])] : []), [room]);
+  // A live room index can still show replies painted from a member's saved copy.
+  const stale = roomStale || historyMembers.some((member) => !!member.threadId && threadData[member.threadId]?.stale === true);
 
   // The same subscription Chat uses: watchThread feeds threadData for every member thread.
-  const threadKey = historyMembers.flatMap((member) => (member.threadId ? [member.threadId] : [])).join("|");
+  const threadKey = historyMembers.flatMap(({ threadId }) => {
+    if (!threadId) return [];
+    const route = machineOf(threadId, machines)?.route;
+    return route === "linked" || route === "none" ? [] : [threadId];
+  }).join("|");
   useEffect(() => {
     const unsubs = (threadKey ? threadKey.split("|") : []).map((threadId) => watchThread(threadId, false));
     return () => { for (const unsubscribe of unsubs) unsubscribe(); };
@@ -329,23 +348,43 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
-        {teamMode && onlineHumans.length > 0 && (
-          <div
-            data-testid="room-human-presence"
-            className="pointer-events-auto absolute right-3 hidden items-center gap-1.5 sm:flex"
-            title={onlineHumans.map((person) => `${person.name} (${person.role})`).join(", ")}
+        <div className="chat-header-actions pointer-events-auto absolute right-2 flex items-center gap-1.5">
+          {teamMode && onlineHumans.length > 0 && (
+            <div
+              data-testid="room-human-presence"
+              className="hidden items-center gap-1.5 sm:flex"
+              title={onlineHumans.map((person) => `${person.name} (${person.role})`).join(", ")}
+            >
+              {onlineHumans.slice(0, 4).map((person) => (
+                <span key={person.id} className="inline-flex items-center gap-1 rounded-full border border-line bg-card/90 px-2 py-0.5 text-[11px] text-muted backdrop-blur">
+                  <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                  <span className="max-w-[90px] truncate text-fg">{person.name}</span>
+                </span>
+              ))}
+              {onlineHumans.length > 4 && (
+                <span className="rounded-full border border-line bg-card/90 px-1.5 py-0.5 text-[11px] text-muted">+{onlineHumans.length - 4}</span>
+              )}
+            </div>
+          )}
+          <IconButton
+            className="chat-actions"
+            title={t("rooms.exportMarkdown")}
+            aria-label={t("rooms.exportMarkdown")}
+            onClick={() => {
+              void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+                downloadConversationMarkdown({
+                  kind: "Room",
+                  title: room.name,
+                  messages: timeline.flatMap((row) => row.kind === "user"
+                    ? [{ sender: row.turn.sender?.name ?? "You", at: row.turn.at, text: row.turn.text }]
+                    : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
+                });
+              }).catch(() => {});
+            }}
           >
-            {onlineHumans.slice(0, 4).map((person) => (
-              <span key={person.id} className="inline-flex items-center gap-1 rounded-full border border-line bg-card/90 px-2 py-0.5 text-[11px] text-muted backdrop-blur">
-                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-                <span className="max-w-[90px] truncate text-fg">{person.name}</span>
-              </span>
-            ))}
-            {onlineHumans.length > 4 && (
-              <span className="rounded-full border border-line bg-card/90 px-1.5 py-0.5 text-[11px] text-muted">+{onlineHumans.length - 4}</span>
-            )}
-          </div>
-        )}
+            <Download size={16} />
+          </IconButton>
+        </div>
       </header>
 
       <div

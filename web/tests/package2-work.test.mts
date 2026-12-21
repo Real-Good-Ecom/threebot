@@ -52,7 +52,7 @@ const bundle = await buildOnce({
       resolveId: (id) =>
         id.endsWith("virtual:package2-tests") ? "\0package2-tests" : undefined,
       transform: (code, id) => {
-        if (isModule(id, src + "components/ThreadFamily.tsx"))
+        if (isModule(id, src + "components/SubagentRow.tsx"))
           return code.replace(
             "  const update = useApp",
             "  globalThis.package2ChildRenders = (globalThis.package2ChildRenders ?? 0) + 1;\n  const update = useApp",

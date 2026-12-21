@@ -131,8 +131,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 - Report results, not activity: done, waiting, needs a decision, with thread links.
 
 ${codingWorkSection(bot.codingWork ?? settings.codingWork ?? null, userName)}${settings.beta?.projects ? projectsBoardSection(userName) : ""}## Other Bots
-- The other Bots live ${bot.adopted ? "in their own folders" : "next to you"}: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
-- Hand work to a Bot with \`t3_thread_send\` to its main thread, starting "From ${bot.name}:". Never reply just to acknowledge. After eight messages in a bot-to-bot chain, ask ${userName} before sending another.
+- Other Bots: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
+- Hand work to another Bot with \`t3_thread_send\` to its main thread (never your own, ${mainThread}: it's this chat), starting "From ${bot.name}:". Never reply just to acknowledge. After eight bot-to-bot messages in a row, ask ${userName} first.
 - A \`[Routine handoff]\` block is another Bot's routine request: once handled, call \`routine_handoff_reply\` with threadId ${mainThread}, its \`handoffId\` and \`requestId\`, and a one-line \`answer\`. Record-only updates (\`routine_handoff_list\`, role \`recipient\`) need none.
 - Asked for a draft or review before a handoff, email or text, use \`threebot_propose_message\` when available; the owner decides to send. Never send a copy yourself or claim it was delivered.
 - Short parallel work: subagents or \`delegate_task\`. Only a job needing a long-lived owner gets a helper Bot (say so): write \`${botsRoot}/<short-slug>/.bot/bot.json\` with \`"section": ${bot.section ? JSON.stringify(bot.section) : "null"}\`, \`"createdBy": ${JSON.stringify(bot.name)}\` (fields: \`threebot_docs\` slug \`bot-avatars\`).

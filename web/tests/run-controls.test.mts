@@ -35,7 +35,7 @@ for (const output of bundle.output) {
   await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
 }
 const file = join(dir, "entry.mjs");
-const { createElement: h, act, createRoot, ChildApprovals, ForceStop, childrenAwaitingApproval, unresponsiveStop, useApp, t3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, ChildApprovals, ForceStop, PendingThreadCards, childrenAwaitingApproval, unresponsiveStop, useApp, t3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const bot = { slug: "lab", name: "Lab", projectId: "project", mainThreadId: "main", shape: "blob", color: "blue" };
@@ -130,4 +130,36 @@ test("without the T3 capability, Force stop points to T3 Code instead of offerin
   await act(async () => root.render(h(ForceStop, { threadId: "main", items: [stopItem({ unresponsiveAt: "2026-11-05T00:01:00Z" })], readOnly: false })));
   assert.match(host.textContent, /from T3 Code/);
   assert.equal(button("Force stop"), undefined);
+});
+
+test("PendingThreadCards surfaces and submits an active async message-mode question", async () => {
+  const qItem = {
+    id: "q-async",
+    threadId: "main",
+    runId: "run",
+    ordinal: 1,
+    status: "completed",
+    responseMode: "message",
+    title: null,
+    type: "user_input_request",
+    requestId: "req-async",
+    questions: [{ id: "choice", question: "Ship it now?", options: [{ label: "Yes", value: "yes" }, { label: "Wait", value: "wait" }] }],
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-11-05T00:00:00Z",
+    parentItemId: null,
+  };
+  const qReq = { id: "req-async", kind: "user_input", status: "pending", responseCapability: { type: "message" } };
+  useApp.setState({
+    threads: { main: shell("main", { pendingRuntimeRequest: { id: "req-async", kind: "user_input", blocking: false } }) },
+    threadData: { main: { loaded: true, stale: false, runs: {}, subagents: {}, items: { "q-async": qItem }, requests: { "req-async": qReq } } },
+  });
+  await act(async () => root.render(h(PendingThreadCards, { bot, threadId: "main", requestId: "req-async" })));
+  await waitFor(() => host.textContent.includes("Ship it now?"));
+  await click([...document.querySelectorAll("button")].find((el) => el.textContent.includes("Yes")));
+  const respond = calls.find((c) => c.tag === "dispatch" && c.payload.type === "runtime-request.respond");
+  assert.ok(respond);
+  assert.equal(respond.payload.threadId, "main");
+  assert.equal(respond.payload.requestId, "req-async");
+  assert.deepEqual(respond.payload.answers, { choice: "yes" });
 });

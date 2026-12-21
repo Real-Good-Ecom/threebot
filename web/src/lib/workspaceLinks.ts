@@ -15,36 +15,93 @@ export function workspaceFilePath(path: string): string | null {
   return parts?.length ? parts.join("/") : null;
 }
 
-/** Resolve local references without ever treating an HTTP URL as a workspace file. */
+const WINDOWS_DRIVE = /^([a-z]):[\\/]/i;
+
+/**
+ * Normalized segments of a host path. On Windows either separator works, and a colon (an alternate
+ * data stream) or a name ending in a dot or space (Windows drops those, so `.. ` would mean `..`) is refused.
+ */
+function hostSegments(path: string, windows: boolean): string[] | null {
+  if (!windows && path.includes("\\")) return null;
+  const parts = normalizePath(windows ? path.replaceAll("\\", "/") : path);
+  return parts && windows && parts.some((part) => part.includes(":") || /[. ]$/.test(part)) ? null : parts;
+}
+
+/** An absolute host path: `/...` on POSIX, or `C:\...` / `C:/...` on Windows. Never UNC (`//host`, `\\host`). */
+function absoluteHostPath(path: string): { drive: string; parts: string[] } | null {
+  const drive = WINDOWS_DRIVE.exec(path);
+  const rest = drive ? path.slice(3) : path.startsWith("/") ? path.slice(1) : null;
+  if (rest === null || /^[\\/]/.test(rest)) return null;
+  const parts = hostSegments(rest, Boolean(drive));
+  return parts && { drive: drive ? drive[1].toUpperCase() : "", parts };
+}
+
+/** An absolute host path in one spelling: `/a/b`, or `C:\a\b` with the drive upper-cased. */
+export function canonicalHostPath(path: string): string | null {
+  const absolute = absoluteHostPath(path);
+  if (!absolute?.parts.length) return null;
+  return absolute.drive ? `${absolute.drive}:\\${absolute.parts.join("\\")}` : `/${absolute.parts.join("/")}`;
+}
+
+/** One key per host file: the canonical path, lower-cased on Windows, where names match case-insensitively. */
+export function hostPathKey(path: string): string {
+  const canonical = canonicalHostPath(path) ?? path;
+  return /^[A-Z]:\\/.test(canonical) ? canonical.toLowerCase() : canonical;
+}
+
+/**
+ * The workspace-relative path (`library/chart.png`) of a literal host path, as a tool reports it:
+ * already decoded, so `%`, `#` and `?` are filename characters. An absolute path must sit inside
+ * `workspaceRoot`; a relative one resolves from it and may not climb out. On a Windows root
+ * (`C:\...` or `C:/...`) either separator works, and the drive and names match case-insensitively.
+ */
+export function hostWorkspacePath(path: string, workspaceRoot: string): string | null {
+  if (/[\x00-\x1f\x7f]/.test(path)) return null;
+  const windows = WINDOWS_DRIVE.test(workspaceRoot);
+  let parts: string[] | null;
+  if (path.startsWith("/") || /^[a-z]:/i.test(path) || (windows && path.startsWith("\\"))) {
+    const root = absoluteHostPath(workspaceRoot), absolute = absoluteHostPath(path);
+    if (!root?.parts.length || !absolute || absolute.drive !== root.drive || absolute.parts.length <= root.parts.length) return null;
+    const same = (a: string, b: string) => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+    if (!root.parts.every((part, index) => same(part, absolute.parts[index]))) return null;
+    parts = absolute.parts.slice(root.parts.length);
+  } else {
+    if (/^[a-z][a-z\d+.-]*:/i.test(path)) return null;
+    parts = hostSegments(path, windows);
+  }
+  return parts?.length ? parts.join("/") : null;
+}
+
+/**
+ * Resolve local references without ever treating an HTTP URL as a workspace file. On a Windows
+ * workspace a backslash is a separator (Markdown sends it as `%5C`); on POSIX it is refused.
+ */
 export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?: string): string | null {
-  if (!workspaceRoot.startsWith("/") || workspaceRoot === "/" || /[\\\x00-\x1f\x7f]/.test(href)) return null;
-  let source = href;
+  const windows = WINDOWS_DRIVE.test(workspaceRoot);
+  if (!absoluteHostPath(workspaceRoot)?.parts.length || /[\x00-\x1f\x7f]/.test(href) || (!windows && href.includes("\\"))) return null;
+  // A drive (`C:/`, or `C:%5C` as Markdown encodes `C:\`) is a path on a Windows workspace, not a URL scheme.
+  const foreign = (path: string) => (/^[a-z][a-z\d+.-]*:/i.test(path) && !(windows && /^[a-z]:(\/|%5c)/i.test(path))) || path.startsWith("//");
+  let source = windows ? href.replaceAll("\\", "/") : href;
   if (/^file:/i.test(source)) {
     try {
       const url = new URL(source);
       if (url.hostname || url.search) return null;
       source = url.pathname;
     } catch { return null; }
-  } else if (/^[a-z][a-z\d+.-]*:/i.test(source) || source.startsWith("//")) return null;
+    // `file:///C:/x`: the drive follows the URL's leading slash.
+    if (windows && /^\/[a-z]:/i.test(source)) source = source.slice(1);
+  } else if (foreign(source)) return null;
   // Fragments identify content within the file, never a different resource.
   source = source.split("#", 1)[0];
   if (!source || source.includes("?")) return null;
   try { source = decodeURIComponent(source); } catch { return null; }
-  if (/[\\\x00-\x1f\x7f?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
-  if (/^[a-z][a-z\d+.-]*:/i.test(source) || source.startsWith("//")) return null;
-  const root = normalizePath(workspaceRoot);
-  if (!root?.length) return null;
-  let parts: string[] | null;
-  if (source.startsWith("/")) {
-    const absolute = normalizePath(source);
-    if (!absolute || !root.every((part, index) => part === absolute[index])) return null;
-    parts = absolute.slice(root.length);
-  } else {
-    // Plain prose, web routes and anchors are not implicit filesystem links.
-    if (!source.startsWith("./") && !source.startsWith("../") && !source.startsWith("library/") && !/\.[a-z\d]{1,12}$/i.test(source)) return null;
-    const directory = fromPath ? fromPath.split("/").slice(0, -1).join("/") : "";
-    parts = normalizePath(`${source.startsWith("library/") ? "" : directory}/${source}`);
-  }
+  if (windows) source = source.replaceAll("\\", "/");
+  if (/[\\\x00-\x1f\x7f?#]/.test(source) || /%[\da-f]{2}/i.test(source) || foreign(source)) return null;
+  if (source.startsWith("/") || /^[a-z]:/i.test(source)) return hostWorkspacePath(source, workspaceRoot);
+  // Plain prose, web routes and anchors are not implicit filesystem links.
+  if (!source.startsWith("./") && !source.startsWith("../") && !source.startsWith("library/") && !/\.[a-z\d]{1,12}$/i.test(source)) return null;
+  const directory = fromPath ? fromPath.split("/").slice(0, -1).join("/") : "";
+  const parts = hostSegments(`${source.startsWith("library/") ? "" : directory}/${source}`, windows);
   return parts?.length ? parts.join("/") : null;
 }
 
@@ -82,18 +139,8 @@ export function localImagePath(src: string): string | null {
   // Markdown leaves a `%` that isn't an escape (`50%off.png`) as written: only whole escapes decode.
   source = source.replace(/(?:%[\da-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
   if (UNSAFE_PATH_CHARACTERS.test(source) || /[?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
-  let path: string | null = null;
-  const drive = /^([a-z]):[\\/]/i.exec(source);
-  if (drive) {
-    // Windows: either separator. A colon past the drive names an alternate data stream, not a file.
-    const rest = source.slice(3);
-    if (rest.includes(":") || /^[\\/]/.test(rest)) return null;
-    const parts = normalizePath(rest.replaceAll("\\", "/"));
-    path = parts?.length ? `${drive[1].toUpperCase()}:\\${parts.join("\\")}` : null;
-  } else if (source.startsWith("/") && !source.startsWith("//") && !source.includes("\\")) {
-    const parts = normalizePath(source);
-    path = parts?.length ? `/${parts.join("/")}` : null;
-  }
+  // Windows takes either separator; a colon past the drive names an alternate data stream, not a file.
+  const path = canonicalHostPath(source);
   return path && workspaceFileKind(path) === "image" ? path : null;
 }
 

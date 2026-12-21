@@ -10,6 +10,7 @@
   <a href="https://threebot.dev/catalog/">Catalog</a> ·
   <a href="https://threebot.dev/llms.txt">llms.txt</a> ·
   <a href="https://threebot.dev/roadmap/">Roadmap</a> ·
+  <a href="https://threebot.dev/stats/">Live Stats</a> ·
   <a href="https://t3.codes">T3 Code</a>
 </p>
 
@@ -18,6 +19,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-00C972?style=flat-square" alt="MIT License" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D22.18-5FA04E?style=flat-square" alt="Node.js 22.18+" /></a>
   <a href="https://threebot.dev/catalog/"><img src="https://img.shields.io/badge/catalog-MCP%20%26%20Templates-3b82f6?style=flat-square" alt="Threebot Catalog" /></a>
+  <a href="https://threebot.dev/stats/"><img src="https://img.shields.io/badge/open%20telemetry-live%20stats-52cdd2?style=flat-square" alt="Open telemetry: live stats" /></a>
 </p>
 
 ![The ball looking over the Threebot desktop app](docs/assets/hero.webp)
@@ -79,6 +81,14 @@ npm start
 ```
 
 If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `git pull && npm run setup`.
+
+## Guides & comparisons
+
+- [Threebot vs OpenClaw](https://threebot.dev/vs/openclaw/): both are open-source and self-hosted; every Threebot Bot is a real T3 Code thread.
+- [Use your existing Claude, Codex & Gemini subscriptions](https://threebot.dev/docs/existing-subscriptions/): no API keys, no per-token bill, $0 markup.
+- [Route Bots across Claude, Codex, Gemini and local models](https://threebot.dev/docs/multi-provider-fallback/): a model per Bot, fallback chains for rate limits, cache-friendly prompts.
+- [Run AI routines 24/7 on a Mac mini, home server or TrueNAS](https://threebot.dev/docs/home-server-routines/): always-on service, zero-token gate scripts, phone alerts.
+- [Sign in with Google through Cloudflare Access](https://threebot.dev/docs/cloudflare-access/): your own domain, Google sign-in, free for up to 50 people.
 
 ## Find your way around
 

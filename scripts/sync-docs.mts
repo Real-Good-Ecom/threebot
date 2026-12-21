@@ -35,6 +35,7 @@ const TASK_GUIDES: ReadonlySet<string> = new Set([
   "phone-access",
   "remote-connections",
   "existing-subscriptions",
+  "multi-provider-fallback",
   "home-server-routines",
 ]);
 const RELEASES_LATEST = "https://github.com/swk-tools/threebot/releases/latest";
@@ -53,6 +54,10 @@ export const GUIDE_SEO: Readonly<Record<string, { title: string; description: st
   "existing-subscriptions": {
     title: "Use Claude, Codex & Gemini Subscriptions in Self-Hosted Bots",
     description: "Run self-hosted AI Bots on the Claude, ChatGPT (Codex) and Gemini plans you already pay for, through T3 Code, with no per-token API bill and no Threebot account.",
+  },
+  "multi-provider-fallback": {
+    title: "Route Bots Across Claude, Codex & Gemini With Fallback Chains",
+    description: "Give each self-hosted Bot the Claude, Codex, Gemini or local model that suits it, add fallback chains for rate limits, and keep prompts cache-friendly.",
   },
   "phone-access": {
     title: "Use T3 Code Bots From Your Phone (Self-Hosted) — Threebot",
@@ -152,7 +157,7 @@ const OG_IMAGE = `${SITE_ORIGIN}/welcome/img/og.png?v=2`;
  * tabs and reports a copy through count.js (`install_copy`), which also counts the release link (`download`) and
  * `/#install` (`install_link`). Styles: `img/install-box.css`. One per page (its ids are fixed).
  */
-export const INSTALL_BOX_HTML = `<aside class="ib" data-install-box aria-labelledby="ib-title">
+export const INSTALL_BOX_HTML = `<aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
   <div class="ib-head">
     <p class="ib-title" id="ib-title">Install Threebot</p>
     <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -165,6 +170,58 @@ export const INSTALL_BOX_HTML = `<aside class="ib" data-install-box aria-labelle
   <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm ${SITE_ORIGIN}/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
   <p class="ib-foot">Or <a href="${RELEASES_LATEST}" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
 </aside>`;
+/**
+ * The header's "Quick install" pill: a plain link to the page's install box (`#install-box`, or a comparison page's
+ * own `#install` section), so the command is one tap away on every page, above the fold. It is not counted itself;
+ * a copy in the box is. "Install" alone on small phones. Styles: `img/install-box.css` (and `vs/vs.css`).
+ */
+export const quickInstallLink = (tone: "soft" | "ghost", href = "#install-box") =>
+  `<a class="btn sm ${tone} qi" href="${href}" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>`;
+/**
+ * The docs hub's FAQ: shown on the page and published as its FAQPage data from this one list, so the two never
+ * differ (search engines want every FAQPage question visible on the page). `answer` is HTML.
+ */
+const DOCS_HUB_FAQ: ReadonlyArray<{ question: string; answer: string }> = [
+  {
+    question: "Do I need another AI subscription to use Threebot?",
+    answer:
+      "No. Threebot has no account or paid tier of its own. Your Bots use the AI plans already connected to T3 Code — or local models running on your hardware.",
+  },
+  {
+    question: "How is Threebot different from T3 Code?",
+    answer:
+      "T3 Code is where threads, subagents, scheduled tasks, browser automation, and MCP tools execute. Threebot sits on top of T3 Code and gives you a focused messaging app: one or two persistent Bots per area of your life, each with a face, memory, vault, and phone access, orchestrating your other T3 threads.",
+  },
+  {
+    question: "Where does my data live?",
+    answer:
+      "Everything stays on your own machine or server under <code>~/.threebot</code> — Bot configs, Markdown memory files, encrypted Vault entries, and your Projects board. Nothing is hosted by Threebot.",
+  },
+  {
+    question: "Is Threebot made by the T3 Code team?",
+    answer:
+      "No. Threebot is an independent, MIT-licensed open-source project built on top of T3 Code. It is not affiliated with or endorsed by T3 Tools Inc.",
+  },
+  {
+    question: "What operating systems are supported?",
+    answer:
+      "macOS, Linux, and Windows for the gateway (alongside T3 Code), plus any modern desktop browser, iOS, or Android phone via the installable PWA.",
+  }
+];
+
+/** The docs hub's FAQPage node: DOCS_HUB_FAQ with each answer as plain text. */
+function docsHubFaqJsonLd() {
+  const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&mdash;/g, "—").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  return {
+    "@type": "FAQPage",
+    mainEntity: DOCS_HUB_FAQ.map(({ question, answer }) => ({
+      "@type": "Question",
+      name: question,
+      acceptedAnswer: { "@type": "Answer", text: text(answer) },
+    })),
+  };
+}
+
 /** The stylesheet and script the install box needs, in the order they go in a page. */
 export const INSTALL_BOX_CSS_TAG = `<link rel="stylesheet" href="/welcome/img/install-box.css" />`;
 export const INSTALL_BOX_SCRIPT_TAG = `<script src="/welcome/img/install-box.js" defer></script>`;
@@ -631,6 +688,7 @@ Threebot listens on \`http://127.0.0.1:3780\` by default.
 - [Remote connections: phone access, linked machines and node sync](${SITE_ORIGIN}/docs/remote-connections/): Compare the three ways Threebot connects to other devices (remote access over Tailscale or a Cloudflare link, T3 machine linking with direct or linked routes, and Threebot node sync & failover), with per-device walkthroughs for a phone, a Mac + Windows PC and two Threebot nodes, a glossary, and fixes for HTTP 502 and HTTPS certificate problems.
 - [Schedule a daily GitHub repo digest with a self-hosted Bot](${SITE_ORIGIN}/docs/github-daily-digest/): A copyable read-only routine prompt that lists merged pull requests, new issues, failed CI runs and releases each weekday, with an example digest, quiet \`(pass)\` days, an optional zero-token gate script, and the permissions and limits that apply.
 - [Use your existing Claude, Codex & Gemini subscriptions with self-hosted bots](${SITE_ORIGIN}/docs/existing-subscriptions/): Sign in to Claude, ChatGPT (Codex), Gemini (Antigravity) or other providers in T3 Code and run self-hosted Bots on those plans with no per-token API bill, plus backup models, Fallback Model Chains across providers, and what stays on your machine.
+- [Route self-hosted AI Bots across Claude, Codex, Gemini and local models](${SITE_ORIGIN}/docs/multi-provider-fallback/): Give each Bot or routine its own model, add a backup model and Fallback Model Chains (up to 6 models from 3 providers) for rate limits and used-up plans, and keep prompts short and cache-friendly with a small MEMORY.md and fresh-session routines.
 - [Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS](${SITE_ORIGIN}/docs/home-server-routines/): Keep Threebot and T3 Code running as a background service on an always-on Mac mini, Linux box or TrueNAS VM, then schedule routines in their own conversation (\`freshSession\`) with Zero-Token Gate Scripts, fallback chains and phone push alerts.
 
 ## Comparisons
@@ -821,6 +879,9 @@ No. Bots run on the providers you already use with T3 Code, or on local models. 
 **Can I use my existing Claude, ChatGPT (Codex) or Gemini subscription instead of an API key?**
 Yes. Sign in to each provider in T3 Code (first-run setup or **+ Add provider** in the model picker) with the account that holds your plan, and T3 Code runs that provider's own harness (Claude Code, Codex, Antigravity) with your sign-in, so there is no per-token API bill from Threebot. Plan limits still apply; a backup model and per-routine Fallback Model Chains move work to another provider when one runs out. See ${SITE_ORIGIN}/docs/existing-subscriptions/.
 
+**Can Threebot switch to another AI provider when my subscription hits its limit?**
+Yes. A Bot's chat turn continues once on your backup model, and a routine moves along its Fallback Model Chain (up to 6 models from up to 3 providers, a local model included) to the next model, never one it already tried. See ${SITE_ORIGIN}/docs/multi-provider-fallback/.
+
 **Can Threebot run scheduled routines 24/7 on a Mac mini, home server or TrueNAS?**
 Yes. Install it on an always-on machine (a Mac mini with sleep turned off, a Linux server with systemd linger, or a Linux VM on TrueNAS) and \`threebot up\` installs a background service. Routines run in their own conversation (\`freshSession\`), Zero-Token Gate Scripts skip quiet runs without starting a model, and per-routine push alerts reach your phone. See ${SITE_ORIGIN}/docs/home-server-routines/.
 
@@ -865,7 +926,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -1034,51 +1096,7 @@ ${GENERATED_MARKER}
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
       "description": "Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, but you host it on your own machine and run it on the AI subscriptions or local models you already pay for."
     },
-    {
-      "@type": "FAQPage",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": "What is Threebot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. It turns a long-lived T3 Code thread into a personal Bot with a face, persistent Markdown memory, scheduled routines, an encrypted login vault, connected apps, and an installable messaging app on your phone."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How does Threebot compare to Grok Bot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Think Grok Bot, except you self-host Threebot on your own machine or server, own all your Markdown memory and files locally, and bring your existing AI subscriptions or local models through T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more) with no extra subscription or vendor lock-in."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Do I need a separate AI subscription for Threebot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "No. Threebot is free, MIT-licensed open source and does not sell AI or require a Threebot account. Your Bots run on the AI providers you already signed into in T3 Code, or on local models like Ollama."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How is Threebot different from T3 Code?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "T3 Code is the coding and agent runtime where threads, subagents, scheduled tasks, browser automation, secure requests, and MCP tools run. Threebot sits on top of T3 Code as a personal messaging app where each Bot is one long-lived T3 thread with a face, memory, standing instructions, vault, and phone access."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How is Threebot different from OpenClaw?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Both are open-source, self-hosted personal AI assistants, but Threebot is built directly on T3 Code instead of implementing a separate agent runtime. That means every Bot is a normal T3 thread that reuses your existing T3 Code subscriptions, subagents, browser, secure requests, and multi-machine environments."
-          }
-        }
-      ]
-    }
+${indent(JSON.stringify(docsHubFaqJsonLd(), null, 2).replace(/</g, "\\u003c"), "    ")}
   ]
 }
 </script>
@@ -1102,6 +1120,7 @@ ${INSTALL_BOX_CSS_TAG}
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    ${quickInstallLink("soft")}
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -1275,26 +1294,10 @@ npm start</code></pre>
     <section id="faq">
       <h2>Frequently Asked Questions</h2>
       <div class="faq-list">
-        <div class="faq-item">
-          <h3>Do I need another AI subscription to use Threebot?</h3>
-          <p>No. Threebot has no account or paid tier of its own. Your Bots use the AI plans already connected to T3 Code — or local models running on your hardware.</p>
-        </div>
-        <div class="faq-item">
-          <h3>How is Threebot different from T3 Code?</h3>
-          <p>T3 Code is where threads, subagents, scheduled tasks, browser automation, and MCP tools execute. Threebot sits on top of T3 Code and gives you a focused messaging app: one or two persistent Bots per area of your life, each with a face, memory, vault, and phone access, orchestrating your other T3 threads.</p>
-        </div>
-        <div class="faq-item">
-          <h3>Where does my data live?</h3>
-          <p>Everything stays on your own machine or server under <code>~/.threebot</code> — Bot configs, Markdown memory files, encrypted Vault entries, and your Projects board. Nothing is hosted by Threebot.</p>
-        </div>
-        <div class="faq-item">
-          <h3>Is Threebot made by the T3 Code team?</h3>
-          <p>No. Threebot is an independent, MIT-licensed open-source project built on top of T3 Code. It is not affiliated with or endorsed by T3 Tools Inc.</p>
-        </div>
-        <div class="faq-item">
-          <h3>What operating systems are supported?</h3>
-          <p>macOS, Linux, and Windows for the gateway (alongside T3 Code), plus any modern desktop browser, iOS, or Android phone via the installable PWA.</p>
-        </div>
+${DOCS_HUB_FAQ.map(({ question, answer }) => `        <div class="faq-item">
+          <h3>${escapeHtml(question)}</h3>
+          <p>${answer}</p>
+        </div>`).join("\n")}
       </div>
     </section>
   </article>
@@ -1373,6 +1376,7 @@ ${INSTALL_BOX_CSS_TAG}
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    ${quickInstallLink("soft")}
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -1648,7 +1652,7 @@ export function syncPageVersion(html: string, version: string): string {
 
 /** Make the roadmap's static All / Upcoming / Shipped counts match its `<article data-status>` rows (shown without JS). */
 export function syncRoadmapCounts(html: string): string {
-  const statuses = Array.from(html.matchAll(/<article\b[^>]*\bdata-status="([^"]+)"/g), (match) => match[1]);
+  const statuses = Array.from(html.matchAll(/<article\b[^>]*\bdata-status=(?:"([^"]+)"|'([^']+)')/g), (match) => match[1] ?? match[2]);
   const counts: Record<string, number> = {
     all: statuses.length,
     upcoming: statuses.filter((status) => status === "upcoming").length,

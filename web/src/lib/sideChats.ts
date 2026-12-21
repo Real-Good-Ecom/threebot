@@ -12,6 +12,9 @@ export const isSideChat = (thread?: Pick<ThreadShell, "lineage"> | null) => thre
 /** A Bot drawing itself a new avatar. The avatar editor shows it; side chat lists don't. */
 export const AVATAR_DRAWING_TITLE = "Avatar drawing: ";
 export const isAvatarDrawing = (thread?: Pick<ThreadShell, "lineage" | "title"> | null) => isSideChat(thread) && !!thread?.title.startsWith(AVATAR_DRAWING_TITLE);
+/** The empty, archived thread a drawing's options hang off. Only the drawing uses it. */
+export const DRAWING_JOB_TITLE = "Avatar drawing job";
+export const isDrawingJob = (thread?: Pick<ThreadShell, "title"> | null) => thread?.title === DRAWING_JOB_TITLE;
 
 export function parseSideCommand(text: string) {
   const match = SIDE_COMMAND.exec(text.trim());

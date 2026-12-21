@@ -59,8 +59,32 @@ async function fixtureBuild(base, revision, lazy = revision) {
 before(async () => {
   temporary = await mkdtemp(path.join(tmpdir(), "bot-pwa-worker-"));
   const outDir = path.join(temporary, "app");
-  await build({ root: web, configFile: path.join(web, "vite.config.ts"), envDir: false, envPrefix: [], logLevel: "silent", build: { outDir, emptyOutDir: true } });
-  app = produced(outDir, await tree(outDir));
+  const chunkModules = new Map<string, string[]>();
+  const normalizedWeb = web.replaceAll("\\", "/");
+  await build({
+    root: web,
+    configFile: path.join(web, "vite.config.ts"),
+    envDir: false,
+    envPrefix: [],
+    logLevel: "silent",
+    build: { outDir, emptyOutDir: true },
+    plugins: [{
+      name: "capture-chunk-modules",
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) {
+          if (item.type !== "chunk") continue;
+          const mods = Object.entries(item.modules)
+            .filter(([, info]) => info.renderedLength > 0)
+            .map(([id]) => {
+              const normalized = id.replaceAll("\\", "/");
+              return normalized.startsWith(normalizedWeb) ? normalized.slice(normalizedWeb.length) : normalized;
+            });
+          chunkModules.set(item.fileName, mods);
+        }
+      },
+    }],
+  });
+  app = { ...produced(outDir, await tree(outDir)), chunkModules };
   nested = await fixtureBuild("/nested/bot/", "nested-one");
   update = await fixtureBuild("/", "updated-two");
   later = await fixtureBuild("/", "updated-three");
@@ -255,14 +279,68 @@ test("actual app build precaches core shell on install and caches optional asset
   const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
   assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
-  for (const view of ["Details", "SkillsView", "ObjectAvatar", "ImageViewerModal", "RemoteThread", "Cards", "T3Cards", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "MermaidDiagram", "GuestShareDialog"]) {
+  // ModelPicker carries the provider logos; ToolCallGroup carries the tool-call parser (Settings → tool
+  // activity); SideChatPanels, StarterRoutineDialog and HelpTip (with its help text) open on a click.
+  for (const view of ["Details", "SkillsView", "ObjectAvatar", "ImageViewerModal", "RemoteThread", "Cards", "T3Cards", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "KeyboardShortcutsDialog", "MermaidDiagram", "GuestShareDialog", "conversationMarkdown", "ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog", "HelpTip"]) {
     const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
     assert.equal(chunks.length, 1, `${view} has its own chunk`);
     assert.equal(chunks[0].optional, true, `${view} is optional`);
   }
+  const markdownExporter = optional.find((entry) => /\/conversationMarkdown-[^/]+\.js$/.test(entry.url));
+  assert.ok(markdownExporter, "conversation Markdown exporter is a lazy chunk");
+  assert.ok(app.files.get(decodeURIComponent(markdownExporter.url.slice(1))).toString().includes("text/markdown;charset=utf-8"), "Markdown download implementation lives in the lazy chunk");
+  assert.equal(core.some((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).toString().includes("text/markdown;charset=utf-8")), false, "Markdown export adds zero bytes to core JavaScript");
+  // Extracted dependencies must also stay out of every core JS chunk, not just their lazy entry views.
+  const coreModules = new Set(js.flatMap((entry) => app.chunkModules.get(decodeURIComponent(entry.url.slice(1))) ?? []));
+  assert.ok(coreModules.has("src/main.tsx"), "module attribution captured the core entry");
+  for (const extracted of [
+    "src/components/ModelPicker.tsx",
+    "src/components/ProviderInstanceIcon.tsx",
+    "src/components/ModelPickerAccount.tsx",
+    "src/components/AddProviderButton.tsx",
+    "src/lib/modelPicker.ts",
+    "src/lib/useModelPickerData.ts",
+    "src/components/ToolCallGroup.tsx",
+    "src/lib/toolCalls.ts",
+    "src/components/SideChatPanels.tsx",
+    "src/components/HelpTip.tsx",
+    "src/lib/helpTopics.ts",
+    "src/lib/remoteSetup.ts",
+    "src/components/StarterRoutineDialog.tsx",
+    "src/lib/starterRoutines.ts",
+    "src/lib/routines.ts",
+    "src/components/ThreadFamily.tsx",
+    "src/store/routineRuns.ts",
+    "src/store/avatarDrawings.ts",
+    "src/components/useAvatarDrawing.ts",
+    "src/lib/avatarDrawing.ts",
+    "src/lib/voiceChat.ts",
+    "src/lib/usageApi.ts",
+  ]) {
+    assert.equal(coreModules.has(extracted), false, `${extracted} stays out of core JS`);
+  }
   // Both avatar validators share their error text; only the current one installs with the shell.
   const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
+  // Core JS wraps dynamic imports of optional chunks with the retry helper so WebKit bug 327747 cannot poison retries.
+  const coreEntryJs = js.map((entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString()).join("\n");
+  const retryHelperMatch = /function\s+([$\w]+)\([^)]*\)\{const u=new URL\(s,import\.meta\.url\)\.href;return globalThis\.__threebotRetryImport\?globalThis\.__threebotRetryImport\(/.exec(coreEntryJs);
+  assert.ok(retryHelperMatch, "core entry defines the dynamic-import retry helper");
+  const retryHelper = retryHelperMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog"]) {
+    const chunkName = app.manifest.entries.find((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url))!.url.split("/").pop()!;
+    const escapedChunk = chunkName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(coreEntryJs, new RegExp(`${retryHelper}\\((['"\`])\\.\\/${escapedChunk}\\1\\)`), `${view} dynamic import is wrapped with retry helper`);
+  }
+  // Vite's CSS preload maps and CSS-only chunk pruning must remain intact after the retry transform.
+  for (const cssPrefix of ["ModelPicker-", "ToolCallGroup-", "katex-"]) {
+    const cssEntry = optional.find((entry) => entry.url.endsWith(".css") && entry.url.includes(`/${cssPrefix}`));
+    assert.ok(cssEntry, `${cssPrefix} stylesheet is emitted as an optional asset`);
+    assert.equal(coreEntryJs.includes(cssEntry.url.slice(1)), true, `${cssPrefix} stylesheet stays referenced in Vite preload deps`);
+  }
+  const wrappedTargets = [...coreEntryJs.matchAll(new RegExp(`${retryHelper}\\((['"\`])\\.\\/([^'"\`]+)\\1\\)`, "g"))].map((match) => `assets/${match[2]}`);
+  assert.ok(wrappedTargets.length > 0, "core entry wraps dynamic chunk imports");
+  assert.deepEqual(wrappedTargets.filter((target) => !app.files.has(target)), [], "every wrapped dynamic import resolves to an emitted chunk (no pruned CSS-only chunks)");
   const runtime = worker(app);
   await runtime.lifecycle("install");
   assert.equal(runtime.claimCalls, 0, "installation must finish before activation claims pages");
@@ -292,6 +370,42 @@ test("actual app build precaches core shell on install and caches optional asset
   const lazyOffline = await runtime.request(lazyEntry.url);
   assert.equal(digest(Buffer.from(await lazyOffline.arrayBuffer())), lazyEntry.sha256);
   assert.equal(seen.length, 0, "subsequent load uses the stored cache without network");
+  // Cache-busted `?retry=N` requests for optional JS chunks resolve to their canonical verified
+  // entry and cache key, and propagate `?retry=N` to transitive optional static imports (never
+  // core chunks) so WebKit bypasses poisoned module-map entries at every depth.
+  const coreIndexFile = path.posix.basename(core.find((item) => /\/index-[^/]+\.js$/.test(item.url))!.url);
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "HelpTip"]) {
+    const entry = optional.find((item) => new RegExp(`/${view}-[^/]+\\.js$`).test(item.url))!;
+    offline = false; seen.length = 0;
+    const retriedOnline = await runtime.request(`${entry.url}?retry=1`);
+    assert.ok(retriedOnline, `${view}?retry=1 is handled by the service worker`);
+    const retriedBody = await retriedOnline.text();
+    assert.equal(seen.includes(entry.url), true, `${view}?retry=1 fetches canonical URL`);
+    assert.equal(retriedBody.includes(`${coreIndexFile}?retry=1`), false, `${view}?retry=1 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${helpTipFile}?retry=1`), "SideChatPanels?retry=1 propagates ?retry=1 to HelpTip");
+    }
+    if (view === "HelpTip") {
+      const iconFile = path.posix.basename(optional.find((item) => /\/circle-question-mark-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${iconFile}?retry=1`), "HelpTip?retry=1 propagates ?retry=1 to circle-question-mark");
+    }
+    offline = true; seen.length = 0;
+    const canonicalOffline = await runtime.request(entry.url);
+    assert.ok(canonicalOffline, `${view} canonical URL is served from cache offline`);
+    assert.equal(digest(Buffer.from(await canonicalOffline.arrayBuffer())), entry.sha256, `${view} cached canonical bytes remain unmodified and SHA-256 verified`);
+    assert.equal(seen.length, 0);
+    const retriedOffline = await runtime.request(`${entry.url}?retry=2`);
+    assert.ok(retriedOffline, `${view}?retry=2 serves cached canonical entry offline`);
+    const retriedOfflineBody = await retriedOffline.text();
+    assert.equal(retriedOfflineBody.includes(`${coreIndexFile}?retry=2`), false, `${view}?retry=2 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedOfflineBody.includes(`./${helpTipFile}?retry=2`), "SideChatPanels?retry=2 propagates ?retry=2 offline");
+    }
+    assert.equal(seen.length, 0);
+    assert.equal(await runtime.request(`${entry.url}?other=1`), undefined, "non-retry query params are not intercepted");
+  }
   const total = app.manifest.entries.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   const coreBytes = core.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   t.diagnostic(`Total assets ${app.manifest.entries.length} (${total} bytes); Core precache ${core.length} files (${coreBytes} bytes); Optional ${optional.length} files.`);

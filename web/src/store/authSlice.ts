@@ -1,7 +1,8 @@
 import { api } from "../lib/api";
+import { isExchangePeer } from "../lib/botMessages";
 import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
-import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
+import { allT3Clients, localEnvironment, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider, Settings } from "../lib/types";
@@ -16,8 +17,9 @@ import { parseAppRoute } from "../../../shared/deep-link.mts";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom, showRoom } from "./roomsSlice";
 import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
-import { openBotMap, openWork } from "./uiSlice";
+import { asExchangeInvalidation, openBotMap, openWork } from "./uiSlice";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { loadToolActivity } from "../lib/toolActivity";
 
 let booted = false;
 let runtimeStarted = false;
@@ -109,6 +111,7 @@ async function initialize() {
     const [config, settings, bots, historical] = await initialData();
     const needsT3Setup = config.needsT3Setup === true;
     set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, settingsConfirmed: true, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    preloadToolActivity(settings);
     keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     openRoute(bots, historical);
     void loadRooms().catch(() => {});
@@ -137,6 +140,7 @@ async function confirmLaunch() {
     const [config, settings, bots, historical] = await initialData((read) => void confirmSettings(() => read));
     if (get().auth !== "ready") return;
     set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
@@ -160,6 +164,7 @@ function confirmSettings(read: () => Promise<Settings> = () => api.settings()) {
   return confirming ??= read().then((settings) => {
     if (get().settingsConfirmed) return;
     set({ settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
     keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings, bots: Object.values(get().bots), historical: Object.values(get().historicalBots) });
   }, () => {}).finally(() => { confirming = null; });
 }
@@ -190,17 +195,21 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true, search = loca
     const thread = remote ?? route.thread;
     const selectedThreadId = thread && thread !== main ? thread : null;
     const focusThread = selectedThreadId ?? main;
+    // Never an exchange with itself (#555): `?bot=career&exchange=career` opens the plain chat, and one this
+    // refreshed roster no longer allows closes as an invalid exchange, its history entry replaced by the chat.
+    const linkedExchange = query.get("exchange");
+    const exchangeBotSlug = isExchangePeer(routeBot, bots.find((b) => b.slug === linkedExchange), localEnvironment()) ? linkedExchange : null;
     // The Bot's own chat is its plain view, as selectThread keeps it: presence then names the Bot, not a thread.
-    set({
+    (linkedExchange && !exchangeBotSlug ? asExchangeInvalidation : (update: () => void) => update())(() => set({
       selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`,
       selectedThreadId,
-      exchangeBotSlug: bots.some((b) => b.slug === query.get("exchange")) ? query.get("exchange") : null,
+      exchangeBotSlug,
       // Only a link that names a request sets one: the address the app has since rewritten (boot reads
       // it again once the gateway answers) no longer carries it, and must not drop a focus still pending.
       // A notification without one, clicked in an open app, drops a focus still waiting elsewhere.
       ...(route.request && focusThread ? { requestFocus: { thread: focusThread, request: route.request } } : warm ? { requestFocus: null } : {}),
       ...(warm ? { page: null, projectItemId: null, ...closing } : {}),
-    });
+    }));
     opened = true;
   }
   if (route.room && (warm || !routeRoomOpened)) {
@@ -251,9 +260,15 @@ function openShareRoute() {
   if (id) set({ dialog: { kind: "share", id } });
 }
 
+// Tool rows load on demand; start alongside boot/cached copy when enabled so they paint with the chat.
+const preloadToolActivity = (settings?: Settings | null) => {
+  if (settings?.showToolActivity === true) void loadToolActivity().catch(() => {});
+};
+
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
   set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, settingsConfirmed: false, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  preloadToolActivity(cachedBoot.settings);
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();

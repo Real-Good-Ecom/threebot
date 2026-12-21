@@ -127,6 +127,24 @@ The `bot` server exposes:
 - **T3 Labs MCP Gateway:** When T3 Code enables `mcpGateway.*`, Threebot lists managed gateway connectors (`GET /api/mcp/gateway`, with optional `?projectId=` for a Bot's own HTTP servers) and runs their OAuth lifecycle through `POST /api/mcp/gateway/{start,complete,sign-out}` (with optional `projectId` in the body) without ever exposing credentials to the browser. On an older T3 Code that ignores `projectId` and does not echo it back, per-project gateway status quietly reports `supported: false`.
 - **Curated MCP Store (`swk-tools/threebot-catalog`):** Browse **Official Verified** HTTP OAuth servers and **Reviewed Community** `stdio` servers directly inside **Settings → Apps → Browse**. See [MCP Store, Bot Templates & T3 Labs MCP Gateway](catalog-templates.md).
 
+
+## FAQ
+
+### Does Threebot keep its own copy of my MCP server settings?
+
+No. Threebot reads and writes T3 Code's own settings (`mcpServers`, globally or per Bot) and keeps no copy. A server you add in **Settings → Apps** is the same server T3 Code shows, and its secrets stay write-only in T3's secret store.
+
+### Which MCP servers can I add from the catalog, and how are they checked?
+
+Official servers connect over HTTP with the vendor's own OAuth sign-in, so no token is pasted anywhere. Community servers run a local command: catalog maintainers review them, pin the package they run, and mark their secret settings as sensitive. Every enabled server also passes a real `initialize` and `tools/list` handshake before it is saved.
+
+### Do my MCP tools work in Claude Code, Codex and Gemini alike?
+
+Yes. T3 Code gives every session the enabled servers whichever harness runs it: Claude Code, Codex, Grok, OpenCode and ACP agents such as Antigravity (Gemini). ACP agents that can't use URL servers get the command servers only. Each Bot also gets Threebot's own `bot` server in every harness.
+
+### Can one Bot have MCP servers that other Bots don't?
+
+Yes. A Bot is a T3 Code project, so it can have servers of its own or switch a global server on or off for itself alone. Everything else keeps using the global list.
 ## Gateway routes
 
 | Route | Does |

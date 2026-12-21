@@ -21,6 +21,7 @@ export type CachedView = {
   subagents: Subagent[];
   historyCursor: string | null;
   hasMoreHistory: boolean;
+  offWindowItemIds?: string[];
 };
 
 /** What the app needs to open without the gateway: the Bot list, the settings that shape the UI, and where Bots live. */

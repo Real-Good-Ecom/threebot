@@ -10,7 +10,7 @@ import { threadClient, threadTarget } from "../../lib/t3";
 import { botScopedKey } from "../../lib/botThreads";
 import { useLegacyValidatorRevision } from "../Avatar";
 import { ThreadFamily } from "../ThreadFamily";
-import { SideChatList } from "../SideChat";
+import { SideChatList } from "../SideChatPanels";
 import { LinkedPRList } from "../TaskChanges";
 import { useRuntimeWork } from "../../lib/runtimeApi";
 import { DevServersRow, runningServers, useDevServers } from "../DevServers";

@@ -143,6 +143,40 @@ test('workspace resolver accepts only local files contained by the owning Bot wo
   ]) assert.equal(workspaceLinkPath(href, rootPath), null, href);
 });
 
+test('workspace resolver accepts a Windows workspace written with either separator and refuses every way out', () => {
+  for (const root of ['C:\\Users\\me\\.threebot\\bots\\example', 'C:/Users/me/.threebot/bots/example', 'c:\\USERS\\me\\.threebot\\bots\\example\\']) {
+    for (const [href, expected, fromPath] of [
+      ['library/report.pdf', 'library/report.pdf'], ['library\\report.pdf', 'library/report.pdf'], ['library%5Creport.pdf', 'library/report.pdf'],
+      ['./notes.md', 'notes.md'], ['.\\notes.md', 'notes.md'],
+      ['report.html', 'library/report.html', 'library/index.md'], ['..\\report.html', 'library/report.html', 'library/nested/index.md'],
+      ['file:///C:/Users/me/.threebot/bots/example/library/report.pdf', 'library/report.pdf'],
+      ['file:///c:/users/ME/.threebot/bots/EXAMPLE/library/report.pdf', 'library/report.pdf'],
+      ['file:///C:/Users/me/.threebot/bots/example/library/a%20report.pdf#page=2', 'library/a report.pdf'],
+      ['C:\\Users\\me\\.threebot\\bots\\example\\library\\report.pdf', 'library/report.pdf'],
+      ['C:/Users/me/.threebot/bots/example/library/report.pdf', 'library/report.pdf'],
+      ['c:\\users\\me\\.threebot\\bots\\example\\library\\Report.pdf', 'library/Report.pdf'],
+      ['C:%5CUsers%5Cme%5C.threebot%5Cbots%5Cexample%5Clibrary%5Ca%20report.pdf', 'library/a report.pdf'],
+    ]) assert.equal(workspaceLinkPath(href, root, fromPath), expected, `${root} ${href}`);
+    for (const href of [
+      '../secret.txt', '..\\secret.txt', '..%5Csecret.txt', 'library/../../secret.txt',
+      'C:\\Users\\me\\.threebot\\bots\\example2\\secret.txt', 'C:\\Users\\me\\.threebot\\bots\\example\\..\\example2\\secret.txt',
+      'C:\\Users\\me\\.threebot\\bots\\example', 'D:\\other\\file.txt', 'file:///D:/Users/me/.threebot/bots/example/file.txt',
+      '\\\\server\\share\\file.txt', '//server/share/file.txt', 'file://host/share/file.txt', 'file:////server/share/file.txt',
+      'C:\\', 'C:/', 'C:file.txt', '\\Users\\me\\.threebot\\bots\\example\\file.txt', '/Users/me/.threebot/bots/example/file.txt',
+      'library/bad\u0000.txt', 'library/bad%00.txt', 'library/bad\n.txt', 'library/report.pdf:stream', 'library/.. /secret.txt', 'library/report.pdf.',
+      'https://external.example/library/report.pdf', 'http://external.example/report.pdf', 'javascript:alert(1)', '#section',
+    ]) assert.equal(workspaceLinkPath(href, root), null, `${root} ${JSON.stringify(href)}`);
+  }
+  const windows = { workspaceRoot: 'C:\\Users\\me\\.threebot\\bots\\example', threadId: 'main' };
+  const entries = conversationLibrary([message('[Report](C:\\Users\\me\\.threebot\\bots\\example\\library\\report.html) [Again](<file:///C:/Users/me/.threebot/bots/example/library/report.html>) [Secret](C:\\Users\\me\\.threebot\\bots\\example2\\secret.html)')], windows);
+  assert.deepEqual(entries.map((entry) => [entry.id, entry.title]), [['workspace:library/report.html', 'report.html']]);
+  // A drive root is no workspace, as `/` is not.
+  for (const root of ['C:\\', 'C:/', 'C:', '\\\\server\\share']) assert.equal(workspaceLinkPath('library/report.pdf', root), null, root);
+  // A POSIX workspace keeps refusing backslashes and drive paths.
+  assert.equal(workspaceLinkPath('library\\report.pdf', rootPath), null);
+  assert.equal(workspaceLinkPath('C:/Users/me/.threebot/bots/example/library/report.pdf', rootPath), null);
+});
+
 test('conversation and workspace references merge; Pages, Media, Links and Files are distinct', () => {
   const conversation = conversationLibrary([message(`[Report](${rootPath}/library/report.html) [Again](file://${rootPath}/library/report.html) ![Image](library/photo.PNG) [Video](./library/clip.mp4) [Site](https://external.example/report.html)`)], workspace);
   const files = workspaceListingEntries({ entries: [{ path: 'library/report.html', kind: 'file' }, { path: 'library/photo.PNG', kind: 'file' }, { path: 'library/clip.mp4', kind: 'file' }, { path: 'library/subdir', kind: 'directory' }], truncated: false }, workspace);

@@ -60,7 +60,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.62",
+      "softwareVersion": "0.1.63",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -414,7 +414,7 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
 .notice { padding: 10px 12px; border-radius: 12px; background: #4c8dff14; box-shadow: inset 0 0 0 1px #4c8dff40; color: #c6d9ff; font-size: 12.5px; line-height: 1.5; }
 .notice[hidden] { display: none; }
 
-@media (max-width: 1020px) {
+@media (max-width: 1180px) {
   .nav .links a.opt { display: none; }
   .m-body { display: block; overflow: auto; }
   .m-form, .m-side { overflow: visible; min-height: auto; }
@@ -423,6 +423,10 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
 }
 @media (max-width: 860px) {
   .howto { grid-template-columns: minmax(0, 1fr); }
+}
+/* Phones and tablets see the install box in the hero; the header has no room for a third button there. */
+@media (max-width: 960px) {
+  .nav .qi { display: none; }
 }
 @media (max-width: 760px) {
   html { scroll-padding-top: 116px; }
@@ -510,6 +514,7 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
       <a href="/docs/">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
     </div>
+    <a class="btn sm ghost qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm ghost" href="https://github.com/swk-tools/threebot" rel="noopener"><svg aria-hidden="true"><use href="#i-gh"/></svg><span class="hide-sm">GitHub</span><span class="stars" data-stars><svg aria-hidden="true"><use href="#i-star"/></svg><span class="sr">, </span><span data-star-count>100</span><span class="sr"> stars on GitHub</span></span></a>
     <a class="btn sm dl" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
@@ -529,7 +534,7 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
       </div>
     </div>
     <!-- sync:install-box:start -->
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>

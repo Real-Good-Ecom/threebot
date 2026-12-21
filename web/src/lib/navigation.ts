@@ -1,4 +1,5 @@
 import type { Bot } from "./types";
+import { isExchangePeer } from "./botMessages";
 import { isShareId } from "./shareTarget";
 import type { Dialog } from "../store";
 
@@ -96,7 +97,7 @@ export function readNavigation(value: unknown): Navigation | null {
   return null;
 }
 
-export function restoreNavigation(route: Navigation, bots: Record<string, Bot>) {
+export function restoreNavigation(route: Navigation, bots: Record<string, Bot>, localEnvironmentId?: string | null) {
   if (route.view === "room") return { page: "room" as const, selectedRoom: route.roomId, projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false };
   if (route.view === "map") return { page: "map" as const, projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false };
   if (route.view === "work") return { page: "work" as const, projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false };
@@ -112,7 +113,8 @@ export function restoreNavigation(route: Navigation, bots: Record<string, Bot>) 
     projectItemId: null,
     selected,
     selectedThreadId: selected && route.view !== "list" ? route.threadId : null,
-    exchangeBotSlug: route.view === "exchange" && bots[route.otherSlug] ? route.otherSlug : null,
+    // Never an exchange with itself (#555).
+    exchangeBotSlug: route.view === "exchange" && bots[route.otherSlug] && (!selected || isExchangePeer(bots[selected], bots[route.otherSlug], localEnvironmentId)) ? route.otherSlug : null,
     detailsOpen: route.view === "overlay" && route.details,
     dialog: transient ? null : dialog,
   };
