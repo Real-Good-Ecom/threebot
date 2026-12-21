@@ -52,11 +52,13 @@ const lastActivity = (bot: Bot, s = useApp.getState()) => {
   return (bot.mainThreadId ? s.previews[bot.mainThreadId]?.at : null) ?? thread?.updatedAt ?? bot.createdAt ?? "";
 };
 
+const EMPTY_SPACES: NonNullable<ReturnType<typeof useApp.getState>["teamSpaces"]> = [];
+
 export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet?: boolean }) {
   const t = useT();
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
-  const teamSpaces = useApp((s) => s.teamSpaces);
+  const teamSpaces = useApp((s) => s.teamSpaces ?? EMPTY_SPACES);
   const activeSpaceId = useApp((s) => s.activeSpaceId);
   const activeSpace = useMemo(
     () => (activeSpaceId ? teamSpaces.find((space) => space.id === activeSpaceId) ?? null : null),

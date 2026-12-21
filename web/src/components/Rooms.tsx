@@ -95,11 +95,13 @@ function useRoomMenu() {
   return { openRoomMenu, nodes };
 }
 
+const EMPTY_SPACES: NonNullable<ReturnType<typeof useApp.getState>["teamSpaces"]> = [];
+
 /** The sidebar section: pinned rooms first, then the same sections the Bots use. */
 export function RoomsSection({ large = false }: { large?: boolean }) {
   const t = useT();
   const rooms = useApp((s) => s.rooms);
-  const teamSpaces = useApp((s) => s.teamSpaces);
+  const teamSpaces = useApp((s) => s.teamSpaces ?? EMPTY_SPACES);
   const activeSpaceId = useApp((s) => s.activeSpaceId);
   const activeSpace = useMemo(
     () => (activeSpaceId ? teamSpaces.find((space) => space.id === activeSpaceId) ?? null : null),
